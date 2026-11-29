@@ -23,7 +23,6 @@
  */
 
 import { Chess, Move } from 'chess.js';
-import { getCachedWasmEngine, getNodeWasmEngineSync } from './wasmEngine';
 
 export interface SubNetEvaluation {
   netName: string;
@@ -92,19 +91,6 @@ export function evaluateBerserker090Nnue(fen: string): SubNetEvaluation {
   let whiteAttackWeight = 0;
   let blackAttackWeight = 0;
 
-  // Pass 1: locate both kings accurately before evaluating Manhattan attack distances
-  for (let r = 0; r < 8; r++) {
-    for (let c = 0; c < 8; c++) {
-      const piece = board[r][c];
-      if (!piece) continue;
-      if (piece.type === 'k') {
-        if (piece.color === 'w') whiteKing = { r, c };
-        else blackKing = { r, c };
-      }
-    }
-  }
-
-  // Pass 2: material and king attack vectors
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const piece = board[r][c];
@@ -113,14 +99,18 @@ export function evaluateBerserker090Nnue(fen: string): SubNetEvaluation {
       const val = PIECE_WEIGHTS[piece.type] || 0;
       if (piece.color === 'w') {
         whiteMat += val;
-        if (piece.type !== 'k') {
+        if (piece.type === 'k') whiteKing = { r, c };
+        else {
+          // Berserker king hunt ray distance to black king
           const distToBlackKing = Math.max(1, Math.abs(r - blackKing.r) + Math.abs(c - blackKing.c));
           if (distToBlackKing <= 4) whiteAttackWeight += (5 - distToBlackKing) * 12;
+          // Center occupation
           if ((r === 3 || r === 4) && (c === 3 || c === 4)) whiteAttackWeight += 14;
         }
       } else {
         blackMat += val;
-        if (piece.type !== 'k') {
+        if (piece.type === 'k') blackKing = { r, c };
+        else {
           const distToWhiteKing = Math.max(1, Math.abs(r - whiteKing.r) + Math.abs(c - whiteKing.c));
           if (distToWhiteKing <= 4) blackAttackWeight += (5 - distToWhiteKing) * 12;
           if ((r === 3 || r === 4) && (c === 3 || c === 4)) blackAttackWeight += 14;
@@ -303,19 +293,11 @@ export function evaluateBRnnueV030(fen: string): BRnnueV030Eval {
     plentyWeight = 1.0 - bszWeight;
   }
 
-  // Use embedded 138.4 MB SF-Arch NNUE (nn-bddd9d57eb87.nnue) via WASM when loaded
-  const heuristicWhite = Math.round(
+  // Dual Fusion Centipawns Calculation with WDL Rescaling
+  const blendedScoreWhite = Math.round(
     bsz090.centipawns * bszWeight + plenty.centipawns * plentyWeight
   );
-  const wasm = getCachedWasmEngine() ?? getNodeWasmEngineSync();
-  const useRealNnue = !!(wasm && wasm.isNnueLoaded());
-  const nnueStmCp = useRealNnue ? wasm!.evaluateFen(fen) : (turn === 'w' ? heuristicWhite : -heuristicWhite);
-  const blendedScoreWhite = useRealNnue
-    ? (turn === 'w' ? nnueStmCp : -nnueStmCp)
-    : heuristicWhite;
-  const evalCpPerspective = useRealNnue
-    ? nnueStmCp
-    : (turn === 'w' ? blendedScoreWhite : -blendedScoreWhite);
+  const evalCpPerspective = turn === 'w' ? blendedScoreWhite : -blendedScoreWhite;
 
   // WDL Probabilities calibrated with Logistic Sigmoid
   const winProb = 1.0 / (1.0 + Math.exp(-blendedScoreWhite / 380.0));
@@ -496,42 +478,6 @@ export function evaluateBerserkerDualPolicyValue(
     value: valNormalized,
     winProb: evalResult.winProb,
     policyPriors
-  };
-}
-
-export interface BRnnueV070QuadEval extends BRnnueV030Eval {
-  threatPredictionHead: {
-    predictedThreatCount: number;
-    tacticalTension: number;
-  };
-  endgameConversionHead: {
-    conversionCertainty: number;
-    phase: 'Opening' | 'Middlegame' | 'Endgame';
-  };
-}
-
-export function evaluateBRnnueV070(fen: string): BRnnueV070QuadEval {
-  const base = evaluateBRnnueV030(fen);
-  const chess = new Chess(fen);
-  const moves = chess.moves({ verbose: true });
-  let threatCount = 0;
-  for (const m of moves) {
-    if (m.captured || (m.san && m.san.includes('+'))) threatCount++;
-  }
-  const conversionCertainty = Math.max(
-    0.1,
-    Math.min(1.0, 0.45 + Math.abs(base.evalCpPerspective) / 800 + (base.phaseWeight.plentyChessWeight * 0.3))
-  );
-  return {
-    ...base,
-    threatPredictionHead: {
-      predictedThreatCount: threatCount,
-      tacticalTension: base.tacticalTensionIndex,
-    },
-    endgameConversionHead: {
-      conversionCertainty,
-      phase: base.phaseWeight.gamePhase,
-    },
   };
 }
 

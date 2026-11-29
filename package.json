@@ -1,41 +1,21 @@
 {
-  "name": "react-example",
+  "name": "berserker-chess-engine",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.6.0",
   "type": "module",
+  "main": "berserker-cli.js",
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "vite build",
-    "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "build:wasm": "mkdir -p public && PATH=\"$HOME/.cargo/bin:$PATH\" cargo build --manifest-path reckless/Cargo.toml --lib --target wasm32-unknown-unknown --release --no-default-features && cp reckless/target/wasm32-unknown-unknown/release/reckless.wasm public/berserker-engine.wasm",
-    "build:native": "mkdir -p bin && PATH=\"$HOME/.cargo/bin:$PATH\" cargo build --manifest-path reckless/Cargo.toml --bin reckless --release --no-default-features && cp reckless/target/release/reckless bin/berserker-native && chmod +x bin/berserker-native",
+    "start": "node berserker-cli.js",
+    "test": "tsx --test tests/*.test.ts",
+    "build": "tsc --noEmit",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
-    "@tailwindcss/vite": "^4.3.3",
-    "@vitejs/plugin-react": "^6.1.1",
-    "chess.js": "^1.4.0",
-    "dotenv": "^17.2.3",
-    "express": "^4.21.2",
-    "firebase": "^13.1.0",
-    "lucide-react": "^0.546.0",
-    "motion": "^12.23.24",
-    "react": "^19.0.1",
-    "react-dom": "^19.0.1",
-    "stockfish": "^19.0.1",
-    "vite": "^8.3.0"
+    "chess.js": "^1.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
-    "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }
