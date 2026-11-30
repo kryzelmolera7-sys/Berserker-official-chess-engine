@@ -1,6 +1,5 @@
-<div align="center">
-  <img src="assets/logo.png" alt="Berserker Logo" width="220"/>
-  <h1>Berserker Chess Engine</h1>
+
+
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/kryzelmolera7-sys/Berserker-official-chess-engine?logo=github&color=097BBC)](https://github.com/kryzelmolera7-sys/Berserker-official-chess-engine/releases/latest)
