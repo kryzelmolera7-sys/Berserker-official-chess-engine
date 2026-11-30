@@ -1,11 +1,11 @@
 /**
  * ============================================================================
- * BERSERKER v0.8.0: NATIVE C++17 BITBOARD + SFNNv10 NNUE CHESS ENGINE
+ * BERSERKER v0.8.0: NATIVE C++17 BITBOARD + SFNNv16 NNUE CHESS ENGINE
  * ============================================================================
  * Architecture:
  * - Native C++17 Bitboard UCI Chess Engine with Magic Bitboards (O(1) sliders)
- * - Auto-loading Stockfish 17+ SFNNv10 NNUE (FullThreats + PP_3Wide + K32H3,
- *   nn-bddd9d57eb87.nnue) with Finny Tables, AVX2/Scalar SIMD, and HCE fallback
+ * - Auto-loading Stockfish 19+ SFNNv16 NNUE (FullThreats + PP_3Wide + K32H3,
+ *   nn-684d0e60e71d.nnue) with Finny Tables, AVX2/Scalar SIMD, and HCE fallback
  * - Objective truth-seeking eval + Eval-Band & Sharpness Dynamic Contempt
  * - Search: Iterative Deepening PVS + Aspiration Windows + Lazy SMP Best-Thread
  * - Modern Pruning & Extensions: Check Extensions, IIR, RFP, Razoring,
@@ -1412,7 +1412,7 @@ int evaluate_hce(const Board& b) {
 }
 
 // ----------------------------------------------------------------------------
-// Global SFNNv10 NNUE Evaluator, Incremental Feature Extraction & Options
+// Global SFNNv16 NNUE Evaluator, Incremental Feature Extraction & Options
 // ----------------------------------------------------------------------------
 static BerserkerNNUE::Evaluator NNUE;
 static bool USE_NNUE = true;
@@ -1423,7 +1423,7 @@ static bool NNUE_INIT_ATTEMPTED = false;
 static uint64_t NNUE_EPOCH = 0;
 
 void append_active_threats_and_pp(const Board& b, int persp, int ksq,
-                                  BerserkerNNUE::IndexList<256>& active) {
+                                  BerserkerNNUE::IndexList<384>& active) {
     U64 occ = b.occ[2];
     U64 allP = b.bb[WHITE][PAWN] | b.bb[BLACK][PAWN];
     U64 allN = b.bb[WHITE][KNIGHT] | b.bb[BLACK][KNIGHT];
@@ -1492,8 +1492,8 @@ void append_active_threats_and_pp(const Board& b, int persp, int ksq,
 }
 
 inline void append_changed_threats(int persp, int ksq, const BerserkerNNUE::DirtyThreats& dts,
-                                   BerserkerNNUE::IndexList<256>& removed,
-                                   BerserkerNNUE::IndexList<256>& added) {
+                                   BerserkerNNUE::IndexList<384>& removed,
+                                   BerserkerNNUE::IndexList<384>& added) {
     const BerserkerNNUE::ThreatLUTs& lut = BerserkerNNUE::threat_luts();
     unsigned orient = static_cast<unsigned>(BerserkerNNUE::ORIENT_TBL[ksq] ^ (56 * persp));
     unsigned pair_swap = 0x88u * static_cast<unsigned>(persp);
@@ -1512,7 +1512,7 @@ inline void append_changed_threats(int persp, int ksq, const BerserkerNNUE::Dirt
 }
 
 inline void append_pp_for_updated(int persp, int ksq, U64 updated, U64 pawnsW, U64 pawnsB,
-                                  BerserkerNNUE::IndexList<256>& out) {
+                                  BerserkerNNUE::IndexList<384>& out) {
     if (!updated) return;
     const BerserkerNNUE::ThreatLUTs& lut = BerserkerNNUE::threat_luts();
     uint8_t orient = static_cast<uint8_t>(BerserkerNNUE::ORIENT_TBL[ksq] ^ (56 * persp));
@@ -1533,8 +1533,8 @@ inline void append_pp_for_updated(int persp, int ksq, U64 updated, U64 pawnsW, U
 }
 
 inline void append_changed_pp(int persp, int ksq, const BerserkerNNUE::DirtyPawnPairs& dpps,
-                              BerserkerNNUE::IndexList<256>& removed,
-                              BerserkerNNUE::IndexList<256>& added) {
+                              BerserkerNNUE::IndexList<384>& removed,
+                              BerserkerNNUE::IndexList<384>& added) {
     U64 wB = dpps.before[WHITE], bB = dpps.before[BLACK];
     U64 wA = dpps.after[WHITE],  bA = dpps.after[BLACK];
     if (wB == wA && bB == bA) return;
@@ -1566,7 +1566,7 @@ void refresh_accumulator(const Board& b, BerserkerNNUE::Accumulator& acc, int pe
         psqAdd.push_back(BerserkerNNUE::k32h3_make_index(persp, sq, b.sf_pieces[sq], ksq));
     }
 
-    BerserkerNNUE::IndexList<256> thrRem, thrAdd;
+    BerserkerNNUE::IndexList<384> thrRem, thrAdd;
     append_active_threats_and_pp(b, persp, ksq, thrAdd);
     NNUE.apply_feature_lists(acc.acc[persp], emptyRem, psqAdd, psqBase, thrRem, thrAdd);
     acc.computed[persp] = true;
@@ -1591,13 +1591,13 @@ void refresh_accumulator_finny(const Board& b, BerserkerNNUE::Accumulator& acc, 
     }
     entry.pieceBB = b.occ[2];
 
-    BerserkerNNUE::IndexList<256> emptyThrRem, emptyThrAdd;
+    BerserkerNNUE::IndexList<384> emptyThrRem, emptyThrAdd;
     if (psqRem.count > 0 || psqAdd.count > 0) {
         NNUE.apply_feature_lists(entry.acc, psqRem, psqAdd, psqBase, emptyThrRem, emptyThrAdd);
     }
 
     std::memcpy(acc.acc[persp], entry.acc, BerserkerNNUE::L1 * sizeof(int16_t));
-    BerserkerNNUE::IndexList<256> thrAdd;
+    BerserkerNNUE::IndexList<384> thrAdd;
     append_active_threats_and_pp(b, persp, ksq, thrAdd);
     BerserkerNNUE::IndexList<8> noPsq;
     NNUE.apply_feature_lists(acc.acc[persp], noPsq, noPsq, psqBase, emptyThrRem, thrAdd);
@@ -1614,7 +1614,7 @@ void ensure_nnue_loaded() {
     }
 }
 
-inline int evaluate_nnue_to_cp(const Board& b, const BerserkerNNUE::Accumulator& acc, int optimism = 0) {
+inline int evaluate_nnue_to_cp(const Board& b, const BerserkerNNUE::Accumulator& acc) {
     static constexpr U64 QUEENSIDE = 0x0F0F0F0F0F0F0F0FULL;
     int stm_has_q = b.bb[b.side][QUEEN] ? 1 : 0;
     int opp_has_q = b.bb[b.side ^ 1][QUEEN] ? 1 : 0;
@@ -1625,7 +1625,7 @@ inline int evaluate_nnue_to_cp(const Board& b, const BerserkerNNUE::Accumulator&
     bool many = std::max(w_off, b_off) >= 2;
     int stack_idx = NNUE.raw_layer_stack_index(b.total_pieces, stm_has_q, opp_has_q, layout, many);
 
-    int nnue_val = NNUE.evaluate_internal(acc, b.side, stack_idx);
+    int v = NNUE.evaluate_internal(acc, b.side, stack_idx);
 
     int wp = popcount(b.bb[WHITE][PAWN]), bp = popcount(b.bb[BLACK][PAWN]);
     int wn = popcount(b.bb[WHITE][KNIGHT]), bn = popcount(b.bb[BLACK][KNIGHT]);
@@ -1637,14 +1637,7 @@ inline int evaluate_nnue_to_cp(const Board& b, const BerserkerNNUE::Accumulator&
                    wr * BerserkerNNUE::SF_ROOK_VAL + wq * BerserkerNNUE::SF_QUEEN_VAL;
     int sf_npm_b = bn * BerserkerNNUE::SF_KNIGHT_VAL + bb_cnt * BerserkerNNUE::SF_BISHOP_VAL +
                    br * BerserkerNNUE::SF_ROOK_VAL + bq * BerserkerNNUE::SF_QUEEN_VAL;
-    int se = BerserkerNNUE::SF_PAWN_VAL * (b.side == WHITE ? wp - bp : bp - wp) +
-             (b.side == WHITE ? sf_npm_w - sf_npm_b : sf_npm_b - sf_npm_w);
 
-    int se_norm = (se * 1024) / (std::abs(se) + 1024);
-    int nnue_norm = (nnue_val * 1024) / (std::abs(nnue_val) + 1024);
-    int correl = (se_norm * nnue_norm) / 512;
-
-    int v = nnue_val + ((nnue_val + optimism) * correl) / 65536;
     int material = 521 * (wp + bp) + sf_npm_w + sf_npm_b;
     v += static_cast<int>((static_cast<int64_t>(material) * v) / 90649LL);
     v -= (v * b.halfmove_clock) / 189;
@@ -1663,7 +1656,7 @@ int evaluate_static_nnue(const Board& b) {
     BerserkerNNUE::Accumulator acc;
     refresh_accumulator(b, acc, WHITE);
     refresh_accumulator(b, acc, BLACK);
-    return evaluate_nnue_to_cp(b, acc, 0);
+    return evaluate_nnue_to_cp(b, acc);
 }
 
 // ----------------------------------------------------------------------------
@@ -1960,7 +1953,7 @@ struct SearchWorker {
                     const auto& d = acc_stack[s].dirties;
                     if (d.dp.pc != 0) {
                         BerserkerNNUE::IndexList<8> psqRem, psqAdd;
-                        BerserkerNNUE::IndexList<256> thrRem, thrAdd;
+                        BerserkerNNUE::IndexList<384> thrRem, thrAdd;
                         append_changed_psq(persp, ksq, d.dp, psqRem, psqAdd);
                         append_changed_threats(persp, ksq, d.dts, thrRem, thrAdd);
                         append_changed_pp(persp, ksq, d.dpps, thrRem, thrAdd);
@@ -1975,7 +1968,7 @@ struct SearchWorker {
     inline int raw_evaluate(int ply) {
         if (USE_NNUE && NNUE.is_loaded()) {
             ensure_accumulator(ply);
-            return evaluate_nnue_to_cp(board, acc_stack[ply], 0);
+            return evaluate_nnue_to_cp(board, acc_stack[ply]);
         }
         return evaluate_hce(board);
     }
@@ -2971,7 +2964,7 @@ int run_verify_nnue() {
                 } else {
                     int ksq = lsb(b.bb[persp][KING]);
                     BerserkerNNUE::IndexList<8> psqRem, psqAdd;
-                    BerserkerNNUE::IndexList<256> thrRem, thrAdd;
+                    BerserkerNNUE::IndexList<384> thrRem, thrAdd;
                     append_changed_psq(persp, ksq, d.dp, psqRem, psqAdd);
                     append_changed_threats(persp, ksq, d.dts, thrRem, thrAdd);
                     append_changed_pp(persp, ksq, d.dpps, thrRem, thrAdd);
@@ -2987,14 +2980,14 @@ int run_verify_nnue() {
             int ev_fresh = NNUE.evaluate_internal(fresh_acc, b.side, child_st);
             if (ev_inc != ev_fresh ||
                 std::memcmp(inc_acc.acc, fresh_acc.acc, sizeof(inc_acc.acc)) != 0) {
-                std::cerr << "FAIL: Incremental SFNNv10 accumulator mismatch after " << move_to_uci(list.moves[i])
+                std::cerr << "FAIL: Incremental SFNNv16 accumulator mismatch after " << move_to_uci(list.moves[i])
                           << " from " << fen << ": " << ev_inc << " vs " << ev_fresh << "\n";
                 return 1;
             }
             b.make_move_commit_undo(list.moves[i], u);
         }
     }
-    std::cout << "PASS: SFNNv10 AVX2 == Scalar exact parity + bit-exact incremental DirtyThreats/PP_3Wide/K32H3 + FinnyCache parity across all legal child moves.\n";
+    std::cout << "PASS: SFNNv16 AVX2 == Scalar exact parity + bit-exact incremental DirtyThreats/PP_3Wide/K32H3 + FinnyCache parity across all legal child moves.\n";
 
     // 2. Perft verification
     Board pb;
@@ -3106,7 +3099,7 @@ int main(int argc, char* argv[]) {
         if (!(is >> cmd)) continue;
 
         if (cmd == "uci") {
-            std::cout << "id name Berserker v0.8.0 (C++17 SFNNv10)\n"
+            std::cout << "id name Berserker v0.8.0 (C++17 SFNNv16)\n"
                       << "id author Berserker Engine Team\n"
                       << "option name Hash type spin default 64 min 1 max 32768\n"
                       << "option name Threads type spin default 1 min 1 max 192\n"

@@ -20,7 +20,7 @@
 namespace BerserkerNNUE {
 
 // ============================================================================
-// Stockfish 17+ SFNNv10 Architecture Constants (nn-bddd9d57eb87.nnue)
+// Stockfish 19+ SFNNv16 Architecture Constants (nn-684d0e60e71d.nnue)
 // FullThreats (59808) + PP_3Wide (4560) + K32H3 (3 * 22528 = 67584)
 // L1 = 1024, L2 = 32, L3 = 32, RawLayerStacks = 192 (up to 192 stored)
 // ============================================================================
@@ -61,8 +61,8 @@ static constexpr int SF_BISHOP_VAL    = 825;
 static constexpr int SF_ROOK_VAL      = 1276;
 static constexpr int SF_QUEEN_VAL     = 2538;
 
-static constexpr const char* DEFAULT_NET_NAME = "nn-bddd9d57eb87.nnue";
-static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-bddd9d57eb87.nnue";
+static constexpr const char* DEFAULT_NET_NAME = "nn-684d0e60e71d.nnue";
+static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-684d0e60e71d.nnue";
 
 // Stockfish Piece enum layout (0=NO_PIECE, 1..6=W, 9..14=B)
 enum SFPiece : uint8_t {
@@ -424,7 +424,7 @@ inline bool read_le_val(std::istream& is, IntType& out) {
 }
 
 // ============================================================================
-// SFNNv10 Evaluator Class
+// SFNNv16 Evaluator Class
 // ============================================================================
 class Evaluator {
     std::unique_ptr<NetworkData> net;
@@ -621,13 +621,13 @@ public:
     }
 
     // Apply lists of added/removed feature weights cleanly in one tiled pass
-    template <int RemCap, int AddCap>
+    template <int RemCap, int AddCap, int ThrCap>
     inline void apply_feature_lists(int16_t* dst,
                                     const IndexList<RemCap>& psqRem,
                                     const IndexList<AddCap>& psqAdd,
                                     const int8_t* psqBase,
-                                    const IndexList<256>& thrRem,
-                                    const IndexList<256>& thrAdd) const {
+                                    const IndexList<ThrCap>& thrRem,
+                                    const IndexList<ThrCap>& thrAdd) const {
         const int8_t* thrBase = threat_pp_weights_base();
 #if defined(__AVX2__)
         for (int j = 0; j < L1; j += 64) {
