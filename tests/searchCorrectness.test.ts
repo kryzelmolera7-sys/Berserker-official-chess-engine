@@ -5,25 +5,37 @@ import { evaluatePosition, searchBestMove } from '../berserker-cli.js';
 import { searchIndependentBerserker } from '../src/engine/berserkerIndependentSearch';
 import { FastBoard, MATE_BOUND, fastSee, perftFast } from '../src/engine/fastBoard.js';
 
-test('Evaluation Symmetry & PST Orientation: favors center pawns over starting pawns for both colors', () => {
+test('Evaluation Symmetry & Opening Truth: NNUE evaluates startpos cleanly and favors 1.e4 over flank pushes', () => {
   const afterE4 = new Chess('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1');
+  const afterH4 = new Chess('rnbqkbnr/pppppppp/8/8/7P/8/PPPPPPP1/RNBQKBNR b KQkq - 0 1');
   const start = new Chess();
 
-  // After 1. e4, Black is to move; negated eval gives White's advantage relative to startpos
-  const whiteAdvantageAfterE4 = -evaluatePosition(afterE4, 'brnnue-v030');
-  const whiteAtStart = evaluatePosition(start, 'brnnue-v030');
-  assert.equal(whiteAtStart, 0, 'Starting position must evaluate to exactly 0 cp');
+  const whiteAtStart = evaluatePosition(start);
+  const whiteAfterE4 = -evaluatePosition(afterE4);
+  const whiteAfterH4 = -evaluatePosition(afterH4);
+
   assert.ok(
-    whiteAdvantageAfterE4 > 25,
-    `Expected central pawn 1.e4 to improve White eval, got ${whiteAdvantageAfterE4} cp`
+    Math.abs(whiteAtStart) <= 45,
+    `Starting position NNUE eval should reflect mild White tempo ([-45, +45] cp), got ${whiteAtStart} cp`
+  );
+  assert.ok(
+    whiteAfterE4 > whiteAfterH4 + 10,
+    `Expected central 1.e4 (${whiteAfterE4} cp) to clearly outperform 1.h4 (${whiteAfterH4} cp)`
   );
 
-  // Mirror: 1. a3 e5 gives Black central control advantage
+  // 1.a3 e5 surrenders White's opening tempo (+24 -> ~+8 cp), while 1.f3 e5 2.g4 drops decisively
   const afterA3E5 = new Chess('rnbqkbnr/pppp1ppp/8/4p3/8/P7/1PPPPPPP/RNBQKBNR w KQkq - 0 2');
-  const whiteEvalAfterA3E5 = evaluatePosition(afterA3E5, 'brnnue-v030');
+  const whiteEvalAfterA3E5 = evaluatePosition(afterA3E5);
   assert.ok(
-    whiteEvalAfterA3E5 < -20,
-    `Expected Black 1...e5 vs 1.a3 to favor Black, got White eval ${whiteEvalAfterA3E5} cp`
+    whiteEvalAfterA3E5 < whiteAtStart - 5,
+    `Expected 1.a3 e5 (${whiteEvalAfterA3E5} cp) to score worse for White than startpos (${whiteAtStart} cp)`
+  );
+
+  const afterF3E5G4 = new Chess('rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2');
+  const blackEvalAfterF3G4 = evaluatePosition(afterF3E5G4);
+  assert.ok(
+    blackEvalAfterF3G4 > 100,
+    `Expected Black after 1.f3 e5 2.g4 to hold > 100 cp static edge, got ${blackEvalAfterF3G4} cp`
   );
 });
 
