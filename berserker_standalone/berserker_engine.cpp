@@ -11,10 +11,11 @@
  * - Modern Pruning & Extensions: Check Extensions, IIR, RFP, Razoring,
  *   Verified NMP, ProbCut, Singular/Double/Negative Extensions + Multi-Cut,
  *   Futility, LMP, SEE Pruning, Tuned LMR, Fail-Soft TT Quiescence Search
- * - Move Ordering & Learning: 16-byte Lockless TT (with static_eval + tt_pv),
- *   MVV-LVA + Capture History + X-Ray SEE, Killers, Countermove, 1/2/4-ply
- *   Continuation History, Pawn History, History Gravity, and Multi-Source
- *   Correction History (Pawn + Non-Pawn + Minor/King + Continuation)
+ * - Move Ordering & Learning: 64-byte 4-Bucket Cache-Aligned Lockless TT
+ *   with Prefetching, Lazy Staged MovePicker, MVV-LVA + Capture History +
+ *   X-Ray SEE, Killers, Countermove, Low-Ply History, 1/2/4-ply Continuation
+ *   History, Pawn History, Threat-Evasion Bonuses, History Gravity, and
+ *   Multi-Source Correction History (Pawn + Non-Pawn + Minor + Continuation)
  * ============================================================================
  */
 
@@ -746,6 +747,131 @@ struct Board {
         return encode_move(from, to, pt, cap, promo, ep, dp, castle);
     }
 
+    inline bool is_pseudo_legal(Move m) const {
+        if (m == MOVE_NONE) return false;
+        int from = move_from(m);
+        int to = move_to(m);
+        int pt = ::move_piece(m);
+        int cap = move_captured(m);
+        int promo = move_promo(m);
+        bool ep = move_is_ep(m);
+        bool dp = move_is_dp(m);
+        bool castle = move_is_castle(m);
+
+        if (from == to || pt >= NO_PIECE) return false;
+        if (color_on[from] != side || piece_on[from] != pt) return false;
+        if (color_on[to] == side) return false;
+
+        if (ep) {
+            if (pt != PAWN || cap != PAWN || promo != NO_PIECE || dp || castle) return false;
+            if (to != ep_square || ep_square == SQ_NONE || piece_on[to] != NO_PIECE) return false;
+            if (!(PAWN_ATTACKS[side][from] & bit(to))) return false;
+            int cap_sq = to + (side == WHITE ? -8 : 8);
+            return piece_on[cap_sq] == PAWN && color_on[cap_sq] == (side ^ 1);
+        }
+
+        if (cap != piece_on[to] || cap == KING) return false;
+
+        if (castle) {
+            if (pt != KING || cap != NO_PIECE || promo != NO_PIECE || dp) return false;
+            if (side == WHITE) {
+                if (from != E1) return false;
+                if (to == G1) {
+                    return (castling & 1) && !(occ[2] & (bit(F1) | bit(G1))) &&
+                           !is_square_attacked(E1, BLACK) && !is_square_attacked(F1, BLACK);
+                }
+                if (to == C1) {
+                    return (castling & 2) && !(occ[2] & (bit(D1) | bit(C1) | bit(B1))) &&
+                           !is_square_attacked(E1, BLACK) && !is_square_attacked(D1, BLACK);
+                }
+                return false;
+            } else {
+                if (from != E8) return false;
+                if (to == G8) {
+                    return (castling & 4) && !(occ[2] & (bit(F8) | bit(G8))) &&
+                           !is_square_attacked(E8, WHITE) && !is_square_attacked(F8, WHITE);
+                }
+                if (to == C8) {
+                    return (castling & 8) && !(occ[2] & (bit(D8) | bit(C8) | bit(B8))) &&
+                           !is_square_attacked(E8, WHITE) && !is_square_attacked(D8, WHITE);
+                }
+                return false;
+            }
+        }
+
+        if (dp) {
+            if (pt != PAWN || cap != NO_PIECE || promo != NO_PIECE) return false;
+            int push_dir = (side == WHITE) ? 8 : -8;
+            int start_rank = (side == WHITE) ? 1 : 6;
+            if (rank_of(from) != start_rank || to != from + 2 * push_dir) return false;
+            return !(occ[2] & bit(from + push_dir)) && !(occ[2] & bit(to));
+        }
+
+        if (pt == PAWN) {
+            int promo_rank = (side == WHITE) ? 7 : 0;
+            if (rank_of(to) == promo_rank) {
+                if (promo < KNIGHT || promo > QUEEN) return false;
+            } else {
+                if (promo != NO_PIECE) return false;
+            }
+            if (cap != NO_PIECE) {
+                return (PAWN_ATTACKS[side][from] & bit(to)) != 0;
+            }
+            int push_dir = (side == WHITE) ? 8 : -8;
+            return to == from + push_dir && !(occ[2] & bit(to));
+        }
+
+        if (promo != NO_PIECE) return false;
+        switch (pt) {
+            case KNIGHT: return (KNIGHT_ATTACKS[from] & bit(to)) != 0;
+            case BISHOP: return (bishop_attacks(from, occ[2]) & bit(to)) != 0;
+            case ROOK:   return (rook_attacks(from, occ[2]) & bit(to)) != 0;
+            case QUEEN:  return (queen_attacks(from, occ[2]) & bit(to)) != 0;
+            case KING:   return (KING_ATTACKS[from] & bit(to)) != 0;
+            default:     return false;
+        }
+    }
+
+    struct ThreatMasks {
+        U64 enemy_pawn_att = 0;
+        U64 lesser_att[6]{};
+        U64 threatened_by_lesser = 0;
+        bool computed = false;
+    };
+
+    inline void compute_threat_masks(Color us, ThreatMasks& tm) const {
+        Color them = static_cast<Color>(us ^ 1);
+        U64 epawns = bb[them][PAWN];
+        U64 att_p = (them == WHITE)
+            ? (((epawns & ~FILE_MASKS[7]) << 9) | ((epawns & ~FILE_MASKS[0]) << 7))
+            : (((epawns & ~FILE_MASKS[0]) >> 9) | ((epawns & ~FILE_MASKS[7]) >> 7));
+
+        U64 att_nb = 0;
+        U64 knights = bb[them][KNIGHT];
+        while (knights) att_nb |= KNIGHT_ATTACKS[pop_lsb(knights)];
+        U64 bishops = bb[them][BISHOP];
+        while (bishops) att_nb |= bishop_attacks(pop_lsb(bishops), occ[2]);
+
+        U64 att_r = 0;
+        U64 rooks = bb[them][ROOK];
+        while (rooks) att_r |= rook_attacks(pop_lsb(rooks), occ[2]);
+
+        U64 att_minor = att_p | att_nb;
+        U64 att_rook = att_minor | att_r;
+
+        tm.enemy_pawn_att = att_p;
+        tm.lesser_att[PAWN] = 0;
+        tm.lesser_att[KNIGHT] = att_p;
+        tm.lesser_att[BISHOP] = att_p;
+        tm.lesser_att[ROOK] = att_minor;
+        tm.lesser_att[QUEEN] = att_rook;
+        tm.lesser_att[KING] = 0;
+        tm.threatened_by_lesser = ((bb[us][KNIGHT] | bb[us][BISHOP]) & att_p)
+                                | (bb[us][ROOK] & att_minor)
+                                | (bb[us][QUEEN] & att_rook);
+        tm.computed = true;
+    }
+
     inline bool make_move(Move m, UndoInfo& u, BerserkerNNUE::Dirties* dirties = nullptr) {
         u.castling = castling;
         u.ep_square = ep_square;
@@ -986,9 +1112,11 @@ struct Board {
 };
 
 // ----------------------------------------------------------------------------
-// Pseudo-Legal Move Generation & Validation
+// Pseudo-Legal Move Generation & Validation (All / Captures+QPromo / Quiets)
 // ----------------------------------------------------------------------------
-template <bool CAPTURES_ONLY>
+enum GenMode : int { GEN_ALL = 0, GEN_CAPTURES = 1, GEN_QUIETS = 2 };
+
+template <GenMode MODE>
 void generate_pseudo_moves(const Board& b, MoveList& list) {
     list.count = 0;
     Color us = b.side;
@@ -1010,31 +1138,39 @@ void generate_pseudo_moves(const Board& b, MoveList& list) {
             int to = pop_lsb(att);
             int cap = b.piece_on[to];
             if (rank_of(to) == promo_rank) {
-                if constexpr (CAPTURES_ONLY) {
+                if constexpr (MODE == GEN_CAPTURES) {
                     list.push(encode_move(from, to, PAWN, cap, QUEEN));
+                } else if constexpr (MODE == GEN_QUIETS) {
+                    for (int p : {ROOK, BISHOP, KNIGHT})
+                        list.push(encode_move(from, to, PAWN, cap, p));
                 } else {
                     for (int p : {QUEEN, ROOK, BISHOP, KNIGHT})
                         list.push(encode_move(from, to, PAWN, cap, p));
                 }
-            } else {
+            } else if constexpr (MODE != GEN_QUIETS) {
                 list.push(encode_move(from, to, PAWN, cap, NO_PIECE));
             }
         }
 
-        if (b.ep_square != SQ_NONE && (PAWN_ATTACKS[us][from] & bit(b.ep_square))) {
-            list.push(encode_move(from, b.ep_square, PAWN, PAWN, NO_PIECE, true));
+        if constexpr (MODE != GEN_QUIETS) {
+            if (b.ep_square != SQ_NONE && (PAWN_ATTACKS[us][from] & bit(b.ep_square))) {
+                list.push(encode_move(from, b.ep_square, PAWN, PAWN, NO_PIECE, true));
+            }
         }
 
         int to1 = from + push_dir;
         if (empty & bit(to1)) {
             if (rank_of(to1) == promo_rank) {
-                if constexpr (CAPTURES_ONLY) {
+                if constexpr (MODE == GEN_CAPTURES) {
                     list.push(encode_move(from, to1, PAWN, NO_PIECE, QUEEN));
+                } else if constexpr (MODE == GEN_QUIETS) {
+                    for (int p : {ROOK, BISHOP, KNIGHT})
+                        list.push(encode_move(from, to1, PAWN, NO_PIECE, p));
                 } else {
                     for (int p : {QUEEN, ROOK, BISHOP, KNIGHT})
                         list.push(encode_move(from, to1, PAWN, NO_PIECE, p));
                 }
-            } else if constexpr (!CAPTURES_ONLY) {
+            } else if constexpr (MODE != GEN_CAPTURES) {
                 list.push(encode_move(from, to1, PAWN, NO_PIECE, NO_PIECE));
                 if (r == start_rank) {
                     int to2 = to1 + push_dir;
@@ -1046,7 +1182,7 @@ void generate_pseudo_moves(const Board& b, MoveList& list) {
         }
     }
 
-    U64 targets = CAPTURES_ONLY ? enemy : ~b.occ[us];
+    U64 targets = (MODE == GEN_CAPTURES) ? enemy : (MODE == GEN_QUIETS ? empty : ~b.occ[us]);
 
     U64 knights = b.bb[us][KNIGHT];
     while (knights) {
@@ -1096,7 +1232,7 @@ void generate_pseudo_moves(const Board& b, MoveList& list) {
             list.push(encode_move(ksq, to, KING, b.piece_on[to], NO_PIECE));
         }
 
-        if constexpr (!CAPTURES_ONLY) {
+        if constexpr (MODE != GEN_CAPTURES) {
             if (us == WHITE && ksq == E1) {
                 if ((b.castling & 1) && !(b.occ[2] & (bit(F1) | bit(G1)))) {
                     if (!b.is_square_attacked(E1, BLACK) && !b.is_square_attacked(F1, BLACK))
@@ -1122,7 +1258,7 @@ void generate_pseudo_moves(const Board& b, MoveList& list) {
 
 static bool has_any_legal_move(Board& b) {
     MoveList list;
-    generate_pseudo_moves<false>(b, list);
+    generate_pseudo_moves<GEN_ALL>(b, list);
     for (int i = 0; i < list.count; ++i) {
         UndoInfo u;
         if (b.make_move(list.moves[i], u)) {
@@ -1722,7 +1858,7 @@ int see(const Board& b, Move m) {
 }
 
 // ----------------------------------------------------------------------------
-// Shared 16-Byte Lockless XOR-Tagged Transposition Table
+// Shared 64-Byte Cache-Aligned 4-Bucket Lockless XOR-Tagged Transposition Table
 // Stores: move16(16) | score(16) | static_eval(16) | depth_off(8) | flag(2) | tt_pv(1) | gen(5)
 // ----------------------------------------------------------------------------
 enum TTFlag : uint8_t { TT_NONE = 0, TT_EXACT = 1, TT_LOWER = 2, TT_UPPER = 3 };
@@ -1731,6 +1867,11 @@ struct TTEntry {
     std::atomic<U64> key{0};
     std::atomic<U64> data{0};
 };
+
+struct alignas(64) TTCluster {
+    TTEntry entries[4];
+};
+static_assert(sizeof(TTCluster) == 64, "TTCluster must be 64 bytes");
 
 inline U64 pack_tt_data(uint16_t m16, int score, int static_eval, int depth, TTFlag flag, bool tt_pv, uint8_t gen) {
     U64 um = static_cast<U64>(m16);
@@ -1766,8 +1907,8 @@ inline int score_from_tt(int score, int ply) {
 }
 
 class TranspositionTable {
-    std::unique_ptr<TTEntry[]> entries;
-    size_t num_entries = 0;
+    std::unique_ptr<TTCluster[]> clusters;
+    size_t num_clusters = 0;
     size_t mask = 0;
     uint8_t generation = 0;
 
@@ -1777,52 +1918,81 @@ public:
     void resize_mb(size_t mb) {
         size_t clamped_mb = std::max<size_t>(1, std::min<size_t>(mb, 32768));
         size_t bytes = clamped_mb * 1024ULL * 1024ULL;
-        size_t target = bytes / sizeof(TTEntry);
+        size_t target = std::max<size_t>(1, bytes / sizeof(TTCluster));
         size_t pow2 = 1;
         while ((pow2 << 1) <= target) pow2 <<= 1;
-        entries = std::make_unique<TTEntry[]>(pow2);
-        num_entries = pow2;
+        clusters = std::make_unique<TTCluster[]>(pow2);
+        num_clusters = pow2;
         mask = pow2 - 1;
     }
 
     void clear() {
-        for (size_t i = 0; i < num_entries; ++i) {
-            entries[i].key.store(0, std::memory_order_relaxed);
-            entries[i].data.store(0, std::memory_order_relaxed);
+        for (size_t i = 0; i < num_clusters; ++i) {
+            for (int j = 0; j < 4; ++j) {
+                clusters[i].entries[j].key.store(0, std::memory_order_relaxed);
+                clusters[i].entries[j].data.store(0, std::memory_order_relaxed);
+            }
         }
         generation = 0;
     }
 
     void new_search() { generation = (generation + 1) & 31; }
 
+    inline void prefetch(U64 key) const {
+        __builtin_prefetch(&clusters[key & mask]);
+    }
+
     inline bool probe(U64 key, uint16_t& m16, int& score, int& static_eval, int& depth, TTFlag& flag, bool& tt_pv) const {
-        const TTEntry& e = entries[key & mask];
-        U64 k = e.key.load(std::memory_order_relaxed);
-        U64 d = e.data.load(std::memory_order_relaxed);
-        if ((k ^ d) == key && d != 0) {
-            uint8_t gen;
-            unpack_tt_data(d, m16, score, static_eval, depth, flag, tt_pv, gen);
-            return true;
+        const TTCluster& cl = clusters[key & mask];
+        for (int i = 0; i < 4; ++i) {
+            U64 k = cl.entries[i].key.load(std::memory_order_relaxed);
+            U64 d = cl.entries[i].data.load(std::memory_order_relaxed);
+            if ((k ^ d) == key && d != 0) {
+                uint8_t gen;
+                unpack_tt_data(d, m16, score, static_eval, depth, flag, tt_pv, gen);
+                return true;
+            }
         }
         return false;
     }
 
     inline void store(U64 key, uint16_t m16, int score, int static_eval, int depth, TTFlag flag, bool tt_pv) {
-        TTEntry& e = entries[key & mask];
-        U64 old_d = e.data.load(std::memory_order_relaxed);
-        U64 old_k = e.key.load(std::memory_order_relaxed);
-        if (old_d != 0 && (old_k ^ old_d) == key) {
+        TTCluster& cl = clusters[key & mask];
+        int match_idx = -1;
+        int empty_idx = -1;
+        int victim_idx = 0;
+        int worst_score = INF_SCORE;
+
+        for (int i = 0; i < 4; ++i) {
+            U64 old_d = cl.entries[i].data.load(std::memory_order_relaxed);
+            U64 old_k = cl.entries[i].key.load(std::memory_order_relaxed);
+            if (old_d == 0) {
+                if (empty_idx == -1) empty_idx = i;
+                continue;
+            }
             uint16_t om; int os, oe, od; TTFlag of; bool opv; uint8_t og;
             unpack_tt_data(old_d, om, os, oe, od, of, opv, og);
-            if (m16 == 0) m16 = om;
-            tt_pv = tt_pv || opv;
-            if (og == generation && od > depth + 1 && flag != TT_EXACT) {
-                return;
+            if ((old_k ^ old_d) == key) {
+                if (m16 == 0) m16 = om;
+                tt_pv = tt_pv || opv;
+                if (og == generation && od > depth + 1 && flag != TT_EXACT) {
+                    return;
+                }
+                match_idx = i;
+                break;
+            }
+            int age_diff = static_cast<int>((generation - og) & 31);
+            int val = od - age_diff * 8 - (opv ? 0 : 2);
+            if (val < worst_score) {
+                worst_score = val;
+                victim_idx = i;
             }
         }
+
+        int replace_idx = (match_idx != -1) ? match_idx : (empty_idx != -1 ? empty_idx : victim_idx);
         U64 d = pack_tt_data(m16, score, static_eval, depth, flag, tt_pv, generation);
-        e.data.store(d, std::memory_order_relaxed);
-        e.key.store(key ^ d, std::memory_order_relaxed);
+        cl.entries[replace_idx].data.store(d, std::memory_order_relaxed);
+        cl.entries[replace_idx].key.store(key ^ d, std::memory_order_relaxed);
     }
 };
 
@@ -1866,6 +2036,7 @@ struct SearchWorker {
 
     Move killers[MAX_PLY + 4][2]{};
     int history[2][64][64]{};
+    int16_t low_ply_hist[4][4096]{};
     Move countermove[64][64]{};
     int cap_history[6][64][6]{};
     int16_t conthist[12][64][12][64]{};
@@ -1888,6 +2059,7 @@ struct SearchWorker {
     void clear_heuristics() {
         std::memset(killers, 0, sizeof(killers));
         std::memset(history, 0, sizeof(history));
+        std::memset(low_ply_hist, 0, sizeof(low_ply_hist));
         std::memset(countermove, 0, sizeof(countermove));
         std::memset(cap_history, 0, sizeof(cap_history));
         std::memset(conthist, 0, sizeof(conthist));
@@ -2047,13 +2219,16 @@ struct SearchWorker {
         }
     }
 
-    // Feature F: 1-, 2-, 4-ply Continuation History + Pawn-Structure History
+    // Feature F + Feature 1: Low-Ply, 1/2/4-ply Continuation History + Pawn-Structure History
     inline int get_quiet_history(int ply, Move m) const {
         Color us = board.side;
         int from = move_from(m);
         int to = move_to(m);
-        int pc = us * 6 + move_piece(m);
+        int pc = us * 6 + ::move_piece(m);
         int score = history[us][from][to];
+        if (ply < 4) {
+            score += low_ply_hist[ply][m & 4095u];
+        }
         score += pawn_hist[board.pawn_key & 511][pc][to];
         if (ply >= 1 && ss[ply - 1].moved_piece < 12) {
             score += conthist[ss[ply - 1].moved_piece][ss[ply - 1].moved_to][pc][to];
@@ -2071,11 +2246,18 @@ struct SearchWorker {
         Color us = board.side;
         int from = move_from(m);
         int to = move_to(m);
-        int pc = us * 6 + move_piece(m);
+        int pc = us * 6 + ::move_piece(m);
         int clamped = std::clamp(bonus, -16384, 16384);
 
         int& h = history[us][from][to];
         h += clamped - (h * std::abs(clamped)) / 16384;
+
+        if (ply < 4) {
+            int16_t& lph = low_ply_hist[ply][m & 4095u];
+            int cur = lph;
+            int nxt = cur + clamped - (cur * std::abs(clamped)) / 16384;
+            lph = static_cast<int16_t>(std::clamp(nxt, -16384, 16384));
+        }
 
         {
             int16_t& ph = pawn_hist[board.pawn_key & 511][pc][to];
@@ -2097,36 +2279,18 @@ struct SearchWorker {
         upd_ch(ply - 4, (clamped * 3) / 4);
     }
 
-    void score_moves(MoveList& list, Move tt_move, int ply, Move prev_move) const {
-        Move cm = (prev_move != MOVE_NONE) ? countermove[move_from(prev_move)][move_to(prev_move)] : MOVE_NONE;
+    inline void score_captures_mvv(MoveList& list) const {
         for (int i = 0; i < list.count; ++i) {
             Move m = list.moves[i];
-            if (m == tt_move) {
-                list.scores[i] = 2000000;
-            } else if (move_is_capture(m) || move_promo(m) == QUEEN) {
-                int s = see(board, m);
-                int cap = move_captured(m);
-                int pt = move_piece(m);
-                int mvv = (cap != NO_PIECE ? SEE_VAL[cap] * 10 : 0) - SEE_VAL[pt];
-                int ch = (cap != NO_PIECE) ? cap_history[pt][move_to(m)][cap] : 0;
-                if (s >= 0) {
-                    list.scores[i] = 1000000 + mvv + (move_promo(m) == QUEEN ? 9000 : 0) + ch;
-                } else {
-                    list.scores[i] = -100000 + mvv + ch;
-                }
-            } else if (m == killers[ply][0]) {
-                list.scores[i] = 900000;
-            } else if (m == killers[ply][1]) {
-                list.scores[i] = 800000;
-            } else if (m == cm) {
-                list.scores[i] = 700000;
-            } else {
-                list.scores[i] = get_quiet_history(ply, m);
-            }
+            int cap = move_captured(m);
+            int pt = ::move_piece(m);
+            int mvv = (cap != NO_PIECE ? SEE_VAL[cap] * 10 : 0) - SEE_VAL[pt];
+            int ch = (cap != NO_PIECE) ? cap_history[pt][move_to(m)][cap] : 0;
+            list.scores[i] = mvv + (move_promo(m) == QUEEN ? 9000 : 0) + ch;
         }
     }
 
-    inline Move pick_next_move(MoveList& list, int start_idx) const {
+    static inline Move pick_next_move(MoveList& list, int start_idx) {
         int best_i = start_idx;
         int best_s = list.scores[start_idx];
         for (int i = start_idx + 1; i < list.count; ++i) {
@@ -2139,6 +2303,176 @@ struct SearchWorker {
         std::swap(list.scores[start_idx], list.scores[best_i]);
         return list.moves[start_idx];
     }
+
+    struct StagedMovePicker {
+        enum Stage : int {
+            STAGE_TT = 0,
+            STAGE_CAPTURES_INIT,
+            STAGE_GOOD_CAPTURES,
+            STAGE_KILLER_0,
+            STAGE_KILLER_1,
+            STAGE_COUNTERMOVE,
+            STAGE_QUIETS_INIT,
+            STAGE_QUIETS,
+            STAGE_BAD_CAPTURES,
+            STAGE_DONE
+        };
+
+        Stage stage = STAGE_TT;
+        bool tactical_only = false;
+        int ply = 0;
+        Move tt_move = MOVE_NONE;
+        Move killer0 = MOVE_NONE;
+        Move killer1 = MOVE_NONE;
+        Move cm = MOVE_NONE;
+
+        MoveList cap_list;
+        int cap_idx = 0;
+        MoveList quiet_list;
+        int quiet_idx = 0;
+        Move bad_caps[64]{};
+        int bad_count = 0;
+        int bad_idx = 0;
+
+        Board::ThreatMasks threats;
+
+        void init(const SearchWorker& w, int p, Move tt_m, Move prev_m, bool qs_tactical_only) {
+            stage = STAGE_TT;
+            tactical_only = qs_tactical_only;
+            ply = p;
+            tt_move = tt_m;
+            killer0 = qs_tactical_only ? MOVE_NONE : w.killers[p][0];
+            killer1 = qs_tactical_only ? MOVE_NONE : w.killers[p][1];
+            cm = (!qs_tactical_only && prev_m != MOVE_NONE)
+                 ? w.countermove[move_from(prev_m)][move_to(prev_m)]
+                 : MOVE_NONE;
+            cap_idx = 0;
+            quiet_idx = 0;
+            bad_count = 0;
+            bad_idx = 0;
+            cap_list.count = 0;
+            quiet_list.count = 0;
+            threats.computed = false;
+        }
+
+        inline void ensure_threats(const Board& b) {
+            if (!threats.computed) {
+                b.compute_threat_masks(b.side, threats);
+            }
+        }
+
+        inline Move next(const Board& b, const SearchWorker& w, bool& is_bad_capture) {
+            is_bad_capture = false;
+            while (true) {
+                switch (stage) {
+                    case STAGE_TT: {
+                        stage = STAGE_CAPTURES_INIT;
+                        if (tt_move != MOVE_NONE) {
+                            bool ok = !tactical_only || (move_is_capture(tt_move) || move_promo(tt_move) == QUEEN);
+                            if (ok && b.is_pseudo_legal(tt_move)) {
+                                return tt_move;
+                            }
+                        }
+                        break;
+                    }
+                    case STAGE_CAPTURES_INIT: {
+                        generate_pseudo_moves<GEN_CAPTURES>(b, cap_list);
+                        w.score_captures_mvv(cap_list);
+                        cap_idx = 0;
+                        stage = STAGE_GOOD_CAPTURES;
+                        break;
+                    }
+                    case STAGE_GOOD_CAPTURES: {
+                        while (cap_idx < cap_list.count) {
+                            Move m = pick_next_move(cap_list, cap_idx);
+                            cap_idx++;
+                            if (m == tt_move) continue;
+                            if (see(b, m) >= 0) {
+                                return m;
+                            }
+                            if (!tactical_only && bad_count < 64) {
+                                bad_caps[bad_count++] = m;
+                            }
+                        }
+                        stage = tactical_only ? STAGE_DONE : STAGE_KILLER_0;
+                        break;
+                    }
+                    case STAGE_KILLER_0: {
+                        stage = STAGE_KILLER_1;
+                        if (killer0 != MOVE_NONE && killer0 != tt_move &&
+                            !move_is_tactical(killer0) && b.is_pseudo_legal(killer0)) {
+                            return killer0;
+                        }
+                        break;
+                    }
+                    case STAGE_KILLER_1: {
+                        stage = STAGE_COUNTERMOVE;
+                        if (killer1 != MOVE_NONE && killer1 != tt_move && killer1 != killer0 &&
+                            !move_is_tactical(killer1) && b.is_pseudo_legal(killer1)) {
+                            return killer1;
+                        }
+                        break;
+                    }
+                    case STAGE_COUNTERMOVE: {
+                        stage = STAGE_QUIETS_INIT;
+                        if (cm != MOVE_NONE && cm != tt_move && cm != killer0 && cm != killer1 &&
+                            !move_is_tactical(cm) && b.is_pseudo_legal(cm)) {
+                            return cm;
+                        }
+                        break;
+                    }
+                    case STAGE_QUIETS_INIT: {
+                        generate_pseudo_moves<GEN_QUIETS>(b, quiet_list);
+                        ensure_threats(b);
+                        for (int i = 0; i < quiet_list.count; ++i) {
+                            Move m = quiet_list.moves[i];
+                            if (move_is_tactical(m)) {
+                                quiet_list.scores[i] = -50000 + see(b, m);
+                                continue;
+                            }
+                            int s = w.get_quiet_history(ply, m);
+                            int pt = ::move_piece(m);
+                            if (pt != PAWN && pt != KING) {
+                                int from = move_from(m);
+                                int to = move_to(m);
+                                if ((threats.threatened_by_lesser & bit(from)) &&
+                                    !(threats.lesser_att[pt] & bit(to))) {
+                                    s += 2500;
+                                }
+                                if (threats.enemy_pawn_att & bit(to)) {
+                                    s -= 2000;
+                                }
+                            }
+                            quiet_list.scores[i] = s;
+                        }
+                        quiet_idx = 0;
+                        stage = STAGE_QUIETS;
+                        break;
+                    }
+                    case STAGE_QUIETS: {
+                        while (quiet_idx < quiet_list.count) {
+                            Move m = pick_next_move(quiet_list, quiet_idx);
+                            quiet_idx++;
+                            if (m == tt_move || m == killer0 || m == killer1 || m == cm) continue;
+                            return m;
+                        }
+                        stage = STAGE_BAD_CAPTURES;
+                        break;
+                    }
+                    case STAGE_BAD_CAPTURES: {
+                        if (bad_idx < bad_count) {
+                            is_bad_capture = true;
+                            return bad_caps[bad_idx++];
+                        }
+                        stage = STAGE_DONE;
+                        return MOVE_NONE;
+                    }
+                    case STAGE_DONE:
+                        return MOVE_NONE;
+                }
+            }
+        }
+    };
 
     int quiescence(int ply, int alpha, int beta) {
         check_stop();
@@ -2199,22 +2533,20 @@ struct SearchWorker {
             if (stand_pat + delta_margin < alpha) return stand_pat;
         }
 
-        MoveList list;
-        if (in_chk) {
-            generate_pseudo_moves<false>(board, list);
-        } else {
-            generate_pseudo_moves<true>(board, list);
-        }
-        score_moves(list, tt_move, ply, MOVE_NONE);
+        StagedMovePicker picker;
+        picker.init(*this, ply, tt_move, MOVE_NONE, !in_chk);
 
         int legal = 0;
         Move best_move = MOVE_NONE;
         int promo_rank = (board.side == WHITE) ? 7 : 0;
 
-        for (int i = 0; i < list.count; ++i) {
-            Move m = pick_next_move(list, i);
+        while (true) {
+            bool is_bad_cap = false;
+            Move m = picker.next(board, *this, is_bad_cap);
+            if (m == MOVE_NONE) break;
+
             if (!in_chk) {
-                if (list.scores[i] < 0) continue; // SEE < 0 capture pruning
+                if (m == tt_move && see(board, m) < 0) continue; // picker skips non-tt bad caps when !in_chk
                 if (rank_of(move_to(m)) != promo_rank && move_promo(m) == NO_PIECE) {
                     int cap = move_captured(m);
                     int gain = (cap != NO_PIECE ? SEE_VAL[cap] : 0) + 220;
@@ -2225,6 +2557,7 @@ struct SearchWorker {
             UndoInfo u;
             BerserkerNNUE::Dirties& child_dirties = acc_stack[ply + 1].dirties;
             if (!board.make_move(m, u, &child_dirties)) continue;
+            TT.prefetch(board.zobrist_key);
             legal++;
             acc_stack[ply + 1].computed[0] = acc_stack[ply + 1].computed[1] = false;
 
@@ -2351,6 +2684,7 @@ struct SearchWorker {
             static_eval >= beta && board.non_pawn_material[board.side] > 0) {
             UndoInfo u;
             board.make_null_move(u);
+            TT.prefetch(board.zobrist_key);
             std::memcpy(acc_stack[ply + 1].acc, acc_stack[ply].acc, sizeof(acc_stack[ply].acc));
             acc_stack[ply + 1].computed[0] = acc_stack[ply].computed[0];
             acc_stack[ply + 1].computed[1] = acc_stack[ply].computed[1];
@@ -2383,23 +2717,25 @@ struct SearchWorker {
             }
         }
 
-        // ProbCut
+        // ProbCut (lazy SEE after MVV-LVA + capture history ordering)
         if (!is_pv && !in_chk && excluded == MOVE_NONE && depth >= 5 && std::abs(beta) < MATE_BOUND) {
             int pb_beta = beta + 185 - 45 * (improving ? 1 : 0);
             if (pb_beta < MATE_BOUND) {
                 MoveList pb_list;
-                generate_pseudo_moves<true>(board, pb_list);
-                score_moves(pb_list, tt_move, ply, prev_move);
+                generate_pseudo_moves<GEN_CAPTURES>(board, pb_list);
+                score_captures_mvv(pb_list);
                 int pb_depth = depth - 4;
                 for (int i = 0; i < pb_list.count; ++i) {
                     Move m = pick_next_move(pb_list, i);
+                    if (m == excluded) continue;
                     if (see(board, m) < pb_beta - static_eval) continue;
                     UndoInfo u;
                     BerserkerNNUE::Dirties& child_dirties = acc_stack[ply + 1].dirties;
                     if (!board.make_move(m, u, &child_dirties)) continue;
+                    TT.prefetch(board.zobrist_key);
                     acc_stack[ply + 1].computed[0] = acc_stack[ply + 1].computed[1] = false;
                     ss[ply].move = m;
-                    ss[ply].moved_piece = (board.side ^ 1) * 6 + move_piece(m);
+                    ss[ply].moved_piece = (board.side ^ 1) * 6 + ::move_piece(m);
                     ss[ply].moved_to = move_to(m);
                     ss[ply + 1].excluded_move = MOVE_NONE;
                     ss[ply + 1].double_extensions = ss[ply].double_extensions;
@@ -2424,9 +2760,8 @@ struct SearchWorker {
             depth--;
         }
 
-        MoveList list;
-        generate_pseudo_moves<false>(board, list);
-        score_moves(list, tt_move, ply, prev_move);
+        StagedMovePicker picker;
+        picker.init(*this, ply, tt_move, prev_move, false);
 
         int legal = 0;
         int best_score = -INF_SCORE;
@@ -2436,8 +2771,10 @@ struct SearchWorker {
         Move caps_tried[32];
         int caps_count = 0;
 
-        for (int i = 0; i < list.count; ++i) {
-            Move m = pick_next_move(list, i);
+        while (true) {
+            bool is_bad_cap = false;
+            Move m = picker.next(board, *this, is_bad_cap);
+            if (m == MOVE_NONE) break;
             if (m == excluded) continue;
 
             bool tactical = move_is_tactical(m);
@@ -2445,8 +2782,13 @@ struct SearchWorker {
 
             // SEE pruning at shallow/medium depths
             if (!is_root && !in_chk && legal > 0 && best_score > -MATE_BOUND) {
-                if (tactical && depth <= 4 && list.scores[i] < 0 && see(board, m) < -75 * depth) continue;
+                if (tactical && depth <= 4 && is_bad_cap && see(board, m) < -75 * depth) continue;
                 if (!tactical && depth <= 5 && see(board, m) < -25 * depth * depth) continue;
+            }
+
+            // Ensure threat masks before make_move if non-tactical LMR might consult them
+            if (!tactical && depth >= 3 && legal >= 1) {
+                picker.ensure_threats(board);
             }
 
             // Singular Extensions + Multi-Cut + Negative Extensions
@@ -2478,6 +2820,7 @@ struct SearchWorker {
             UndoInfo u;
             BerserkerNNUE::Dirties& child_dirties = acc_stack[ply + 1].dirties;
             if (!board.make_move(m, u, &child_dirties)) continue;
+            TT.prefetch(board.zobrist_key);
             legal++;
             acc_stack[ply + 1].computed[0] = acc_stack[ply + 1].computed[1] = false;
             bool gives_check = board.in_check(board.side);
@@ -2500,7 +2843,7 @@ struct SearchWorker {
             }
 
             ss[ply].move = m;
-            ss[ply].moved_piece = (board.side ^ 1) * 6 + move_piece(m);
+            ss[ply].moved_piece = (board.side ^ 1) * 6 + ::move_piece(m);
             ss[ply].moved_to = move_to(m);
             ss[ply + 1].excluded_move = MOVE_NONE;
             ss[ply + 1].double_extensions = ss[ply].double_extensions + (extension >= 2 ? 1 : 0);
@@ -2524,6 +2867,23 @@ struct SearchWorker {
                             reduction--;
                         }
                         reduction -= std::clamp(q_hist / 8000, -2, 2);
+
+                        // Threat-aware & passed-pawn-aware LMR adjustments
+                        Color us = static_cast<Color>(board.side ^ 1);
+                        int pt = ::move_piece(m);
+                        int from = move_from(m);
+                        int to = move_to(m);
+                        if (picker.threats.threatened_by_lesser & bit(from)) {
+                            reduction--;
+                        } else if (pt == PAWN) {
+                            int rel_r = (us == WHITE) ? rank_of(to) : (7 - rank_of(to));
+                            if (rel_r >= 5 && !(PASSED_MASKS[us][to] & board.bb[board.side][PAWN])) {
+                                reduction--;
+                            }
+                        }
+                        if (pt != PAWN && pt != KING && (picker.threats.enemy_pawn_att & bit(to))) {
+                            reduction++;
+                        }
                     } else {
                         if (!is_pv) reduction++;
                         reduction = std::min(reduction, 2);
@@ -2581,13 +2941,13 @@ struct SearchWorker {
                             update_quiet_histories(ply, quiets_tried[q], -bonus / 2);
                         }
                     } else if (move_is_capture(m)) {
-                        int& ch = cap_history[move_piece(m)][move_to(m)][move_captured(m)];
+                        int& ch = cap_history[::move_piece(m)][move_to(m)][move_captured(m)];
                         ch += bonus - (ch * std::abs(bonus)) / 16384;
                     }
                     for (int c = 0; c < caps_count; ++c) {
-                        Move cm = caps_tried[c];
-                        if (cm != m) {
-                            int& ch = cap_history[move_piece(cm)][move_to(cm)][move_captured(cm)];
+                        Move cm_tried = caps_tried[c];
+                        if (cm_tried != m) {
+                            int& ch = cap_history[::move_piece(cm_tried)][move_to(cm_tried)][move_captured(cm_tried)];
                             int malus = -bonus / 2;
                             ch += malus - (ch * std::abs(malus)) / 16384;
                         }
@@ -2820,7 +3180,7 @@ SearchResult run_search(const Board& root_board, int max_depth, int64_t soft_ms,
     if (res.best_move == MOVE_NONE) {
         Board tmp = root_board;
         MoveList list;
-        generate_pseudo_moves<false>(tmp, list);
+        generate_pseudo_moves<GEN_ALL>(tmp, list);
         for (int i = 0; i < list.count; ++i) {
             UndoInfo u;
             if (tmp.make_move(list.moves[i], u)) {
@@ -2856,7 +3216,7 @@ SearchResult run_search(const Board& root_board, int max_depth, int64_t soft_ms,
 U64 perft(Board& b, int depth) {
     if (depth == 0) return 1;
     MoveList list;
-    generate_pseudo_moves<false>(b, list);
+    generate_pseudo_moves<GEN_ALL>(b, list);
     if (depth == 1) {
         U64 cnt = 0;
         for (int i = 0; i < list.count; ++i) {
@@ -2881,7 +3241,7 @@ U64 perft(Board& b, int depth) {
 
 bool apply_uci_move(Board& b, const std::string& m_str) {
     MoveList list;
-    generate_pseudo_moves<false>(b, list);
+    generate_pseudo_moves<GEN_ALL>(b, list);
     for (int i = 0; i < list.count; ++i) {
         if (move_to_uci(list.moves[i]) == m_str) {
             UndoInfo u;
@@ -2912,9 +3272,12 @@ int run_verify_nnue() {
         "8/5k2/8/8/8/4P3/4K3/8 w - - 0 50"
     };
 
-    // 1. AVX2 vs exact scalar reference + incremental DirtyThreats/DirtyPawnPairs/K32H3 + Finny Cache parity
+    // 1. AVX-512 VNNI vs AVX2 vs exact scalar reference + incremental DirtyThreats/PP/K32H3 + Finny Cache + StagedMovePicker parity
     BerserkerNNUE::FinnyCache verify_finny;
     verify_finny.clear(NNUE.get_biases());
+    auto picker_worker = std::make_unique<SearchWorker>();
+    picker_worker->clear_heuristics();
+
     for (const char* fen : TEST_FENS) {
         Board b;
         b.setup_fen(fen);
@@ -2938,22 +3301,73 @@ int run_verify_nnue() {
         };
 
         int st_idx = get_stack(b);
-        int avx = NNUE.evaluate_internal(root_acc, b.side, st_idx);
+        int ev_main = NNUE.evaluate_internal(root_acc, b.side, st_idx);
         int sca = NNUE.evaluate_internal_scalar_ref(root_acc, b.side, st_idx);
         int fin = NNUE.evaluate_internal(finny_root, b.side, st_idx);
-        if (avx != sca || avx != fin) {
-            std::cerr << "FAIL: AVX2/Scalar/Finny mismatch on " << fen << ": avx=" << avx
+#if defined(__AVX2__)
+        int avx2 = NNUE.evaluate_internal_avx2(root_acc, b.side, st_idx);
+        if (ev_main != avx2) {
+            std::cerr << "FAIL: AVX-512 vs AVX2 mismatch on " << fen << ": main=" << ev_main << " avx2=" << avx2 << "\n";
+            return 1;
+        }
+#endif
+        if (ev_main != sca || ev_main != fin) {
+            std::cerr << "FAIL: SIMD/Scalar/Finny mismatch on " << fen << ": main=" << ev_main
                       << " sca=" << sca << " fin=" << fin << "\n";
             return 1;
         }
 
-        // Test incremental DirtyThreats/DirtyPawnPairs/K32H3 + Finny refresh across ALL legal moves
-        MoveList list;
-        generate_pseudo_moves<false>(b, list);
-        for (int i = 0; i < list.count; ++i) {
+        // Verify StagedMovePicker produces exact same legal moves (zero omissions, zero duplicates)
+        MoveList all_list;
+        generate_pseudo_moves<GEN_ALL>(b, all_list);
+        std::vector<Move> expected_legal;
+        for (int i = 0; i < all_list.count; ++i) {
+            UndoInfo u;
+            if (b.make_move(all_list.moves[i], u)) {
+                b.make_move_commit_undo(all_list.moves[i], u);
+                expected_legal.push_back(all_list.moves[i]);
+            }
+        }
+        std::sort(expected_legal.begin(), expected_legal.end());
+
+        Move stale_k0 = encode_move(E2, E4, PAWN, NO_PIECE, NO_PIECE, false, true, false);
+        Move stale_k1 = encode_move(E1, G1, KING, NO_PIECE, NO_PIECE, false, false, true);
+        Move prev_m = encode_move(G8, F6, KNIGHT, NO_PIECE, NO_PIECE);
+        picker_worker->killers[1][0] = stale_k0;
+        picker_worker->killers[1][1] = stale_k1;
+        picker_worker->countermove[move_from(prev_m)][move_to(prev_m)] =
+            expected_legal.empty() ? MOVE_NONE : expected_legal.back();
+        Move test_tt = expected_legal.empty() ? MOVE_NONE : expected_legal[expected_legal.size() / 2];
+
+        SearchWorker::StagedMovePicker mp;
+        mp.init(*picker_worker, 1, test_tt, prev_m, false);
+        std::vector<Move> picked_legal;
+        while (true) {
+            bool is_bad = false;
+            Move m = mp.next(b, *picker_worker, is_bad);
+            if (m == MOVE_NONE) break;
+            if (!b.is_pseudo_legal(m)) {
+                std::cerr << "FAIL: StagedMovePicker yielded non-pseudo-legal move " << move_to_uci(m) << " on " << fen << "\n";
+                return 1;
+            }
+            UndoInfo u;
+            if (b.make_move(m, u)) {
+                b.make_move_commit_undo(m, u);
+                picked_legal.push_back(m);
+            }
+        }
+        std::sort(picked_legal.begin(), picked_legal.end());
+        if (picked_legal != expected_legal) {
+            std::cerr << "FAIL: StagedMovePicker legal move set mismatch on " << fen
+                      << " (picked=" << picked_legal.size() << " expected=" << expected_legal.size() << ")\n";
+            return 1;
+        }
+
+        // Test incremental DirtyThreats/DirtyPawnPairs/K32H3 + Finny refresh + AVX-512 vs AVX2/Scalar across ALL legal moves
+        for (int i = 0; i < all_list.count; ++i) {
             UndoInfo u;
             BerserkerNNUE::Dirties d;
-            if (!b.make_move(list.moves[i], u, &d)) continue;
+            if (!b.make_move(all_list.moves[i], u, &d)) continue;
 
             BerserkerNNUE::Accumulator inc_acc = root_acc;
             for (int persp = 0; persp < 2; ++persp) {
@@ -2978,16 +3392,17 @@ int run_verify_nnue() {
             int child_st = get_stack(b);
             int ev_inc = NNUE.evaluate_internal(inc_acc, b.side, child_st);
             int ev_fresh = NNUE.evaluate_internal(fresh_acc, b.side, child_st);
-            if (ev_inc != ev_fresh ||
+            int ev_sca = NNUE.evaluate_internal_scalar_ref(inc_acc, b.side, child_st);
+            if (ev_inc != ev_fresh || ev_inc != ev_sca ||
                 std::memcmp(inc_acc.acc, fresh_acc.acc, sizeof(inc_acc.acc)) != 0) {
-                std::cerr << "FAIL: Incremental SFNNv16 accumulator mismatch after " << move_to_uci(list.moves[i])
-                          << " from " << fen << ": " << ev_inc << " vs " << ev_fresh << "\n";
+                std::cerr << "FAIL: Incremental SFNNv16 accumulator/SIMD mismatch after " << move_to_uci(all_list.moves[i])
+                          << " from " << fen << ": inc=" << ev_inc << " fresh=" << ev_fresh << " sca=" << ev_sca << "\n";
                 return 1;
             }
-            b.make_move_commit_undo(list.moves[i], u);
+            b.make_move_commit_undo(all_list.moves[i], u);
         }
     }
-    std::cout << "PASS: SFNNv16 AVX2 == Scalar exact parity + bit-exact incremental DirtyThreats/PP_3Wide/K32H3 + FinnyCache parity across all legal child moves.\n";
+    std::cout << "PASS: SFNNv16 AVX-512/AVX2/Scalar exact parity + StagedMovePicker completeness + incremental DirtyThreats/PP_3Wide/K32H3 + FinnyCache parity across all legal child moves.\n";
 
     // 2. Perft verification
     Board pb;
