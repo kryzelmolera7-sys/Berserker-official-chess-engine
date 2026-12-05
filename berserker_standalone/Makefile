@@ -1,16 +1,23 @@
+CC ?= gcc
 CXX ?= g++
-CXXFLAGS ?= -O3 -std=c++17 -march=native -pthread -Wall -Wextra -Werror
+CFLAGS ?= -O3 -std=c11 -march=native -pthread -Ifathom -Wno-unused-parameter
+CXXFLAGS ?= -O3 -std=c++17 -march=native -pthread -Ifathom -Wall -Wextra -Werror
 
 TARGET = berserker
 SRC = berserker_engine.cpp
 HDR = nnue.hpp
+TB_SRC = fathom/tbprobe.c
+TB_OBJ = fathom/tbprobe.o
 
 all: $(TARGET)
 
-$(TARGET): $(SRC) $(HDR)
-	$(CXX) $(CXXFLAGS) $(SRC) -o $(TARGET)
+$(TB_OBJ): $(TB_SRC) fathom/tbprobe.h fathom/tbconfig.h
+	$(CC) $(CFLAGS) -c $(TB_SRC) -o $(TB_OBJ)
+
+$(TARGET): $(SRC) $(HDR) $(TB_OBJ)
+	$(CXX) $(CXXFLAGS) $(SRC) $(TB_OBJ) -o $(TARGET)
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) $(TB_OBJ)
 
 .PHONY: all clean
