@@ -1,7 +1,7 @@
 CC ?= gcc
 CXX ?= g++
-CFLAGS ?= -O3 -std=c11 -march=native -pthread -Ifathom -Wno-unused-parameter
-CXXFLAGS ?= -O3 -std=c++17 -march=native -pthread -Ifathom -Wall -Wextra -Werror
+CFLAGS ?= -O3 -std=c11 -mtune=generic -mpopcnt -pthread -Ifathom -Wno-unused-parameter
+CXXFLAGS ?= -O3 -std=c++17 -mtune=generic -mpopcnt -pthread -Ifathom -Wall -Wextra -Werror
 
 TARGET = berserker
 SRC = berserker_engine.cpp
