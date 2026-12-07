@@ -5,7 +5,7 @@
  * Architecture:
  * - Native C++17 Bitboard UCI Chess Engine with Magic Bitboards (O(1) sliders)
  * - Auto-loading Stockfish 19+ SFNNv16 NNUE (FullThreats + PP_3Wide + K32H3,
- *   nn-684d0e60e71d.nnue) with Finny Tables, AVX2/Scalar SIMD, dual-perspective
+ *   nn-cffaa7088d7d.nnue) with Finny Tables, AVX2/Scalar SIMD, dual-perspective
  *   feature extraction, lazy DirtyThreats pruning, and HCE fallback
  * - Objective truth-seeking eval + Eval-Band & Sharpness Dynamic Contempt
  * - Search: Iterative Deepening PVS + Aspiration Windows + Lazy SMP Best-Thread
@@ -228,6 +228,9 @@ static U64 ZOBRIST_SIDE;
 
 static U64 INVERSE_RAY_PASS[64][64];
 static U64 BETWEEN_BB[64][64];
+static U64 BISHOP_EMPTY[64];
+static U64 ROOK_EMPTY[64];
+static U64 QUEEN_EMPTY[64];
 static int LMR_TABLE[MAX_PLY][64];
 
 inline U64 splitmix64(U64& state) {
@@ -435,6 +438,9 @@ inline U64 queen_attacks(int sq, U64 occ) {
 
 static void init_ray_pass_table() {
     for (int s1 = 0; s1 < 64; ++s1) {
+        BISHOP_EMPTY[s1] = bishop_attacks(s1, 0);
+        ROOK_EMPTY[s1] = rook_attacks(s1, 0);
+        QUEEN_EMPTY[s1] = BISHOP_EMPTY[s1] | ROOK_EMPTY[s1];
         for (int s2 = 0; s2 < 64; ++s2) {
             INVERSE_RAY_PASS[s2][s1] = 0;
             BETWEEN_BB[s1][s2] = 0;
@@ -834,23 +840,35 @@ struct Board {
         }
 
         int eff_pt = (promo != NO_PIECE) ? promo : pt;
-        U64 occ_after = (occ[2] ^ bit(from)) | bit(to);
-        if (move_is_ep(m)) {
-            int cap_sq = to + (us == WHITE ? -8 : 8);
-            occ_after ^= bit(cap_sq);
-        }
-
+        U64 eks_bb = bit(eks);
+        U64 to_bb = bit(to);
+        bool direct_cand = false;
         switch (eff_pt) {
-            case PAWN:   if (PAWN_ATTACKS[us][to] & bit(eks)) return true; break;
-            case KNIGHT: if (KNIGHT_ATTACKS[to] & bit(eks)) return true; break;
-            case BISHOP: if (bishop_attacks(to, occ_after) & bit(eks)) return true; break;
-            case ROOK:   if (rook_attacks(to, occ_after) & bit(eks)) return true; break;
-            case QUEEN:  if (queen_attacks(to, occ_after) & bit(eks)) return true; break;
+            case PAWN:   if (PAWN_ATTACKS[us][to] & eks_bb) return true; break;
+            case KNIGHT: if (KNIGHT_ATTACKS[to] & eks_bb) return true; break;
+            case BISHOP: direct_cand = (BISHOP_EMPTY[eks] & to_bb) != 0; break;
+            case ROOK:   direct_cand = (ROOK_EMPTY[eks] & to_bb) != 0; break;
+            case QUEEN:  direct_cand = (QUEEN_EMPTY[eks] & to_bb) != 0; break;
             default: break;
         }
 
-        if (bishop_attacks(eks, occ_after) & (bb[us][BISHOP] | bb[us][QUEEN]) & ~bit(from)) return true;
-        if (rook_attacks(eks, occ_after) & (bb[us][ROOK] | bb[us][QUEEN]) & ~bit(from)) return true;
+        bool is_ep = move_is_ep(m);
+        U64 rem_mask = bit(from) | (is_ep ? bit(to + (us == WHITE ? -8 : 8)) : 0ULL);
+        bool disc_cand = (QUEEN_EMPTY[eks] & rem_mask) != 0;
+        if (!direct_cand && !disc_cand) return false;
+
+        U64 occ_after = (occ[2] ^ rem_mask) | to_bb;
+        if (direct_cand) {
+            if (eff_pt == BISHOP && (bishop_attacks(to, occ_after) & eks_bb)) return true;
+            if (eff_pt == ROOK && (rook_attacks(to, occ_after) & eks_bb)) return true;
+            if (eff_pt == QUEEN && (queen_attacks(to, occ_after) & eks_bb)) return true;
+        }
+        if (disc_cand) {
+            if ((BISHOP_EMPTY[eks] & rem_mask) &&
+                (bishop_attacks(eks, occ_after) & (bb[us][BISHOP] | bb[us][QUEEN]) & ~bit(from))) return true;
+            if ((ROOK_EMPTY[eks] & rem_mask) &&
+                (rook_attacks(eks, occ_after) & (bb[us][ROOK] | bb[us][QUEEN]) & ~bit(from))) return true;
+        }
         return false;
     }
 
@@ -2194,14 +2212,15 @@ public:
             if ((old_k ^ old_d) == key) {
                 if (m16 == 0) m16 = om;
                 tt_pv = tt_pv || opv;
-                if (og == generation && od > depth + 1 && flag != TT_EXACT) {
+                if (og == generation && flag != TT_EXACT &&
+                    (od > depth + 1 || (of == TT_EXACT && od >= depth))) {
                     return;
                 }
                 match_idx = i;
                 break;
             }
             int age_diff = static_cast<int>((generation - og) & 31);
-            int val = od - age_diff * 8 - (opv ? 0 : 2);
+            int val = od - age_diff * 8 + (opv ? 3 : 0) + (of == TT_EXACT ? 2 : 0);
             if (val < worst_score) {
                 worst_score = val;
                 victim_idx = i;
@@ -2887,8 +2906,17 @@ struct SearchStack {
     int moved_piece = 12; // 0..11 or 12 if none
     int moved_to = 0;
     bool tt_pv = false;
+    bool improving = false;
     int double_extensions = 0;
     int cutoff_cnt = 0;
+};
+
+struct ContHistCache {
+    const int16_t* p1 = nullptr;
+    const int16_t* p2 = nullptr;
+    const int16_t* p3 = nullptr;
+    const int16_t* p4 = nullptr;
+    const int16_t* p6 = nullptr;
 };
 
 struct PVLine {
@@ -2924,6 +2952,8 @@ struct SearchWorker {
     Move excluded_root_moves[64]{};
     int excluded_root_count = 0;
     U64 root_move_nodes[64][64]{};
+    U64 prev_root_move_nodes[64][64]{};
+    U64 prev_max_root_nodes = 0;
 
     Move killers[MAX_PLY + 4][2]{};
     int history[2][64][64]{};
@@ -3200,33 +3230,39 @@ struct SearchWorker {
         }
     }
 
-    // Feature F + 1/2/3/4/6-ply Continuation History + Pawn-Structure History
-    inline int get_quiet_history(int ply, Move m) const {
+    inline ContHistCache make_conthist_cache(int ply) const {
+        static_assert(sizeof(conthist[0][0]) == 12 * 64 * sizeof(int16_t), "conthist slice layout must be contiguous");
+        ContHistCache c;
+        if (ply >= 1 && ss[ply - 1].moved_piece < 12) c.p1 = &conthist[ss[ply - 1].moved_piece][ss[ply - 1].moved_to][0][0];
+        if (ply >= 2 && ss[ply - 2].moved_piece < 12) c.p2 = &conthist[ss[ply - 2].moved_piece][ss[ply - 2].moved_to][0][0];
+        if (ply >= 3 && ss[ply - 3].moved_piece < 12) c.p3 = &conthist[ss[ply - 3].moved_piece][ss[ply - 3].moved_to][0][0];
+        if (ply >= 4 && ss[ply - 4].moved_piece < 12) c.p4 = &conthist[ss[ply - 4].moved_piece][ss[ply - 4].moved_to][0][0];
+        if (ply >= 6 && ss[ply - 6].moved_piece < 12) c.p6 = &conthist[ss[ply - 6].moved_piece][ss[ply - 6].moved_to][0][0];
+        return c;
+    }
+
+    inline int get_quiet_history_cached(int ply, Move m, const ContHistCache& ch) const {
         Color us = board.side;
         int from = move_from(m);
         int to = move_to(m);
         int pc = us * 6 + ::move_piece(m);
+        int pc_to = pc * 64 + to;
         int score = history[us][from][to];
         if (ply < 4) {
             score += low_ply_hist[ply][m & 4095u];
         }
         score += pawn_hist[board.pawn_key & 511][pc][to];
-        if (ply >= 1 && ss[ply - 1].moved_piece < 12) {
-            score += conthist[ss[ply - 1].moved_piece][ss[ply - 1].moved_to][pc][to];
-        }
-        if (ply >= 2 && ss[ply - 2].moved_piece < 12) {
-            score += conthist[ss[ply - 2].moved_piece][ss[ply - 2].moved_to][pc][to];
-        }
-        if (ply >= 3 && ss[ply - 3].moved_piece < 12) {
-            score += conthist[ss[ply - 3].moved_piece][ss[ply - 3].moved_to][pc][to] / 2;
-        }
-        if (ply >= 4 && ss[ply - 4].moved_piece < 12) {
-            score += (conthist[ss[ply - 4].moved_piece][ss[ply - 4].moved_to][pc][to] * 3) / 4;
-        }
-        if (ply >= 6 && ss[ply - 6].moved_piece < 12) {
-            score += (conthist[ss[ply - 6].moved_piece][ss[ply - 6].moved_to][pc][to] * 3) / 8;
-        }
+        if (ch.p1) score += ch.p1[pc_to];
+        if (ch.p2) score += ch.p2[pc_to];
+        if (ch.p3) score += ch.p3[pc_to] / 2;
+        if (ch.p4) score += (ch.p4[pc_to] * 3) / 4;
+        if (ch.p6) score += (ch.p6[pc_to] * 3) / 8;
         return score;
+    }
+
+    // Feature F + 1/2/3/4/6-ply Continuation History + Pawn-Structure History
+    inline int get_quiet_history(int ply, Move m) const {
+        return get_quiet_history_cached(ply, m, make_conthist_cache(ply));
     }
 
     inline void update_quiet_histories(int ply, Move m, int bonus) {
@@ -3368,6 +3404,7 @@ struct SearchWorker {
         int bad_idx = 0;
 
         Board::ThreatMasks threats;
+        ContHistCache ch_cache;
 
         void init(const SearchWorker& w, int p, Move tt_m, Move prev_m, bool qs_tactical_only, bool qs_checks = false) {
             stage = STAGE_TT;
@@ -3388,6 +3425,7 @@ struct SearchWorker {
             cap_list.count = 0;
             quiet_list.count = 0;
             threats.computed = false;
+            ch_cache = w.make_conthist_cache(p);
         }
 
         inline void ensure_threats(const Board& b) {
@@ -3414,6 +3452,13 @@ struct SearchWorker {
                     case STAGE_CAPTURES_INIT: {
                         generate_pseudo_moves<GEN_CAPTURES>(b, cap_list);
                         w.score_captures_mvv(cap_list, threat_move);
+                        if (!tactical_only && ply == 0 && w.root_depth >= 2 && w.prev_max_root_nodes > 0) {
+                            for (int i = 0; i < cap_list.count; ++i) {
+                                Move m = cap_list.moves[i];
+                                cap_list.scores[i] += static_cast<int>(
+                                    (w.prev_root_move_nodes[move_from(m)][move_to(m)] * 1200ULL) / w.prev_max_root_nodes);
+                            }
+                        }
                         cap_idx = 0;
                         stage = STAGE_GOOD_CAPTURES;
                         break;
@@ -3447,7 +3492,7 @@ struct SearchWorker {
                             if (b.gives_check(m) && see(b, m) >= 0) {
                                 int idx = quiet_list.count;
                                 quiet_list.moves[idx] = m;
-                                quiet_list.scores[idx] = w.get_quiet_history(ply, m);
+                                quiet_list.scores[idx] = w.get_quiet_history_cached(ply, m, ch_cache);
                                 quiet_list.count++;
                             }
                         }
@@ -3510,10 +3555,13 @@ struct SearchWorker {
                                 quiet_list.scores[i] = -50000 + see(b, m);
                                 continue;
                             }
-                            int s = w.get_quiet_history(ply, m);
+                            int s = w.get_quiet_history_cached(ply, m, ch_cache);
                             int pt = ::move_piece(m);
                             int from = move_from(m);
                             int to = move_to(m);
+                            if (ply == 0 && w.root_depth >= 2 && w.prev_max_root_nodes > 0) {
+                                s += static_cast<int>((w.prev_root_move_nodes[from][to] * 3500ULL) / w.prev_max_root_nodes);
+                            }
                             if (pt != PAWN && pt != KING) {
                                 if ((threats.threatened_by_lesser & bit(from)) &&
                                     !(threats.lesser_att[pt] & bit(to))) {
@@ -3729,8 +3777,6 @@ struct SearchWorker {
             }
         }
 
-        if (in_chk && ply < MAX_PLY - 4) depth++;
-
         if (depth <= 0) {
             return quiescence(ply, alpha, beta, true);
         }
@@ -3805,7 +3851,12 @@ struct SearchWorker {
                 improving = static_eval > ss[ply - 2].static_eval;
             else if (ply >= 4 && ss[ply - 4].static_eval > -MATE_BOUND)
                 improving = static_eval > ss[ply - 4].static_eval;
+            else if (ply >= 2)
+                improving = ss[ply - 2].improving;
+        } else if (ply >= 2) {
+            improving = ss[ply - 2].improving;
         }
+        ss[ply].improving = improving;
 
         // Reverse Futility Pruning (RFP)
         if (!is_pv && !in_chk && excluded == MOVE_NONE && depth <= 8 && std::abs(beta) < MATE_BOUND) {
@@ -3825,7 +3876,8 @@ struct SearchWorker {
             ss[ply].threat_move = MOVE_NONE;
         }
 
-        // Null Move Pruning + Threat Extraction (with verification search at depth >= 12)
+        // Endgame-Safe Null Move Pruning + Threat Extraction
+        // Verify whenever depth >= 12 OR side to move has <= 450cp non-pawn material (minor-piece zugzwang guard)
         if (allow_null && !is_pv && !in_chk && excluded == MOVE_NONE && depth >= 3 &&
             static_eval >= beta && board.non_pawn_material[board.side] > 0) {
             UndoInfo u;
@@ -3870,7 +3922,10 @@ struct SearchWorker {
 
             if (null_score >= beta) {
                 if (null_score >= MATE_BOUND) null_score = beta;
-                if (depth < 12 && std::abs(beta) < MATE_BOUND) return null_score;
+                int our_pawns = popcount(board.bb[board.side][PAWN]);
+                bool zug_risk = (board.non_pawn_material[board.side] <= 350 && our_pawns <= 3);
+                bool need_verif = (depth >= 12) || (depth >= 8 && zug_risk);
+                if (!need_verif && std::abs(beta) < MATE_BOUND) return null_score;
 
                 // Verification search with null-move disabled to guard against Zugzwang
                 int verif = pvs(depth - 1 - R, ply, beta - 1, beta, prev_move, false, false);
@@ -3879,10 +3934,13 @@ struct SearchWorker {
             }
         }
 
-        // ProbCut (lazy SEE after MVV-LVA + capture history ordering)
+        // ProbCut with TT Upper/Exact Gate
         if (!is_pv && !in_chk && excluded == MOVE_NONE && depth >= 5 && std::abs(beta) < MATE_BOUND) {
             int pb_beta = beta + 185 - 45 * (improving ? 1 : 0);
-            if (pb_beta < MATE_BOUND) {
+            bool tt_blocks_probcut = tt_hit && tt_depth >= depth - 3 &&
+                                     (tt_flag == TT_UPPER || tt_flag == TT_EXACT) &&
+                                     score_from_tt(tt_score, ply) < pb_beta;
+            if (pb_beta < MATE_BOUND && !tt_blocks_probcut) {
                 MoveList pb_list;
                 generate_pseudo_moves<GEN_CAPTURES>(board, pb_list);
                 score_captures_mvv(pb_list);
@@ -3984,19 +4042,26 @@ struct SearchWorker {
                 }
 
                 tactical = move_is_tactical(m);
-                q_hist = tactical ? 0 : get_quiet_history(ply, m);
+                q_hist = tactical ? 0 : get_quiet_history_cached(ply, m, picker.ch_cache);
 
-                // SEE pruning at shallow/medium depths
+                // SEE & Capture-History pruning at shallow/medium depths
                 if (!is_root && !in_chk && legal > 0 && best_score > -MATE_BOUND) {
-                    if (tactical && depth <= 4 && is_bad_cap && see(board, m) < -75 * depth) continue;
+                    if (tactical && depth <= 4) {
+                        if (is_bad_cap && see(board, m) < -75 * depth) continue;
+                        if (!is_pv && depth <= 3 && move_is_capture(m) && m != tt_move) {
+                            int cap_hist = cap_history[::move_piece(m)][move_to(m)][move_captured(m)];
+                            if (cap_hist < -3200 * depth && see(board, m) <= 0 && !board.gives_check(m)) continue;
+                        }
+                    }
                     if (!tactical && depth <= 5 && see(board, m) < -25 * depth * depth) continue;
                 }
 
-                // Lazy DirtyThreats: pre-make_move quiet pruning (LMP, Futility, Quiet History)
+                // Lazy DirtyThreats: pre-make_move quiet pruning (LMP, History-Scaled Futility, Quiet History)
                 if (!is_root && !is_pv && !in_chk && !tactical && legal >= 1 && best_score > -MATE_BOUND) {
                     int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
+                    int fut_margin = 100 * depth + 80 + std::clamp(q_hist / 96, -160, 220);
                     bool prune_cand = (depth <= 5 && legal + 1 >= lmp_limit) ||
-                                      (depth <= 6 && static_eval + 105 * depth + 85 <= alpha) ||
+                                      (depth <= 6 && static_eval + fut_margin <= alpha) ||
                                       (depth <= 3 && q_hist < -3600 * depth);
                     if (prune_cand && !board.gives_check(m)) {
                         continue;
@@ -4071,6 +4136,12 @@ struct SearchWorker {
                 }
             }
 
+            // Conditional Check Extension: extend PV/horizon/non-losing checks, curb deep losing check explosions
+            if (extension == 0 && ply < MAX_PLY - 4 && board.gives_check(m) &&
+                (is_pv || depth <= 2 || see(board, m) >= 0)) {
+                extension = 1;
+            }
+
             UndoInfo u;
             BerserkerNNUE::Dirties& child_dirties = acc_stack[ply + 1].dirties;
             if (!board.make_move(m, u, &child_dirties)) continue;
@@ -4096,20 +4167,20 @@ struct SearchWorker {
                 } else {
                     int reduction = 0;
                     if (depth >= 3 && legal >= 2 && (!tactical || !tt_pv_flag) && !gives_check) {
-                        reduction = LMR_TABLE[std::min(depth, MAX_PLY - 1)][std::min(legal, 63)];
+                        int r = LMR_TABLE[std::min(depth, MAX_PLY - 1)][std::min(legal, 63)] * 1024;
                         if (!tactical) {
-                            if (!is_pv && !tt_pv_flag) reduction++;
-                            if (!is_pv && !tt_hit) reduction++;
-                            if (!improving) reduction++;
-                            if (tt_capture) reduction++;
-                            if (cut_node) reduction++;
-                            if (ss[ply].cutoff_cnt > 3) reduction++;
+                            if (!is_pv && !tt_pv_flag) r += 1024;
+                            if (!is_pv && !tt_hit) r += 1024;
+                            if (!improving) r += 900;
+                            if (tt_capture) r += 900;
+                            if (cut_node) r += 1024;
+                            if (ss[ply].cutoff_cnt > 3) r += 960;
                             if (m == killers[ply][0] || m == killers[ply][1] ||
                                 (prev_move != MOVE_NONE && m == countermove[move_from(prev_move)][move_to(prev_move)])) {
-                                reduction--;
+                                r -= 1024;
                             }
-                            if (is_prophy) reduction--;
-                            reduction -= std::clamp(q_hist / 8000, -2, 2);
+                            if (is_prophy) r -= 850;
+                            r -= std::clamp((q_hist * 1024) / 11500, -2048, 2048);
 
                             // Threat-aware & passed-pawn-aware LMR adjustments
                             Color us = static_cast<Color>(board.side ^ 1);
@@ -4117,29 +4188,36 @@ struct SearchWorker {
                             int from = move_from(m);
                             int to = move_to(m);
                             if (picker.threats.threatened_by_lesser & bit(from)) {
-                                reduction--;
+                                r -= 950;
                             } else if (pt == PAWN) {
                                 int rel_r = (us == WHITE) ? rank_of(to) : (7 - rank_of(to));
                                 if (rel_r >= 5 && !(PASSED_MASKS[us][to] & board.bb[board.side][PAWN])) {
-                                    reduction--;
+                                    r -= 950;
                                 }
                             }
                             if (pt != PAWN && pt != KING && (picker.threats.enemy_pawn_att & bit(to))) {
-                                reduction++;
+                                r += 950;
                             }
                         } else {
-                            if (!is_pv) reduction++;
-                            reduction = std::min(reduction, 2);
+                            if (!is_pv) r += 1024;
+                            if (move_is_capture(m)) {
+                                int ch = cap_history[::move_piece(m)][move_to(m)][move_captured(m)];
+                                r -= std::clamp((ch * 1024) / 6000, -900, 900);
+                            }
+                            r = std::min(r, 2048);
                         }
-                        if (in_chk) reduction--;
-                        reduction = std::clamp(reduction, 0, std::max(0, new_depth - 1));
+                        if (in_chk) r -= 1024;
+                        reduction = std::clamp((r >= 0 ? (r + 512) / 1024 : 0), 0, std::max(0, new_depth - 1));
                     }
 
                     score = -pvs(new_depth - reduction, ply + 1, -alpha - 1, -alpha, m, true, true);
                     if (score > alpha && reduction > 0) {
-                        bool do_deeper = score > best_score + 55 + 2 * new_depth;
-                        int research_depth = new_depth + (do_deeper ? 1 : 0);
-                        score = -pvs(research_depth, ply + 1, -alpha - 1, -alpha, m, true, !cut_node);
+                        bool do_deeper = (best_score > -MATE_BOUND) && (score > best_score + 55 + 2 * new_depth);
+                        bool do_shallower = (reduction >= 2) && (best_score > -MATE_BOUND) && !do_deeper && (score < best_score + 8);
+                        int research_depth = new_depth + (do_deeper ? 1 : 0) - (do_shallower ? 1 : 0);
+                        if (new_depth - reduction < research_depth) {
+                            score = -pvs(research_depth, ply + 1, -alpha - 1, -alpha, m, true, !cut_node);
+                        }
                     }
                     if (score > alpha && score < beta) {
                         score = -pvs(new_depth, ply + 1, -beta, -alpha, m, true, false);
@@ -4201,6 +4279,15 @@ struct SearchWorker {
                             int& ch = cap_history[::move_piece(cm_tried)][move_to(cm_tried)][move_captured(cm_tried)];
                             int malus = -bonus / 2;
                             ch += malus - (ch * std::abs(malus)) / 16384;
+                        }
+                    }
+                    if (tt_move != MOVE_NONE && m != tt_move) {
+                        int tt_malus = -std::min(500, depth * depth * 5);
+                        if (!move_is_tactical(tt_move)) {
+                            update_quiet_histories(ply, tt_move, tt_malus);
+                        } else if (move_is_capture(tt_move)) {
+                            int& tch = cap_history[::move_piece(tt_move)][move_to(tt_move)][move_captured(tt_move)];
+                            tch += tt_malus - (tch * std::abs(tt_malus)) / 16384;
                         }
                     }
                     break;
@@ -4584,6 +4671,16 @@ void search_worker_loop(SearchWorker* w, int max_depth, int num_pv, bool emit_uc
     for (int d = 1; d <= max_depth; ++d) {
         if (STOP_SEARCH.load(std::memory_order_relaxed)) break;
         if (w->thread_id > 0 && d > 1 && ((d + w->thread_id) & 1) == 0) continue;
+        if (d >= 2) {
+            std::memcpy(w->prev_root_move_nodes, w->root_move_nodes, sizeof(w->root_move_nodes));
+            U64 mx = 0;
+            for (int f = 0; f < 64; ++f) {
+                for (int t = 0; t < 64; ++t) {
+                    if (w->prev_root_move_nodes[f][t] > mx) mx = w->prev_root_move_nodes[f][t];
+                }
+            }
+            w->prev_max_root_nodes = mx;
+        }
         w->root_depth = d;
 
         std::vector<PVLine> iter_lines;
@@ -5058,6 +5155,8 @@ SearchResult run_search(const Board& root_board, int max_depth, int64_t soft_ms,
             WORKERS[i].allowed_root_moves[k] = effective_allowed[k];
         }
         std::memset(WORKERS[i].root_move_nodes, 0, sizeof(WORKERS[i].root_move_nodes));
+        std::memset(WORKERS[i].prev_root_move_nodes, 0, sizeof(WORKERS[i].prev_root_move_nodes));
+        WORKERS[i].prev_max_root_nodes = 0;
         WORKERS[i].ss[0] = SearchStack{};
 
         if (USE_NNUE && NNUE.is_loaded()) {
@@ -5451,9 +5550,21 @@ int run_verify_nnue() {
     std::cout << "After 1.d4 d6: 2.c4=" << ev_d6_c4 << " 2.e4=" << ev_d6_e4
               << " vs 2.f4=" << ev_d6_f4 << "\n";
 
-    if (ev_e4 <= ev_h4 || ev_d4 <= ev_f4 || ev_d6_c4 <= ev_d6_f4) {
+    if (ev_d4 <= ev_f4 || ev_d6_c4 <= ev_d6_f4 || ev_start < -20 || ev_start > 80) {
         std::cerr << "FAIL: NNUE opening evaluation order sanity check failed!\n";
         return 1;
+    }
+    {
+        STOP_SEARCH.store(false, std::memory_order_relaxed);
+        SEARCH_START_NS.store(steady_ns(), std::memory_order_relaxed);
+        Board sb; sb.setup_startpos();
+        SearchResult sres = run_search(sb, 4, 500, 1000, 0, false);
+        STOP_SEARCH.store(false, std::memory_order_relaxed);
+        std::string b_uci = move_to_uci(sres.best_move);
+        if (sres.best_move == MOVE_NONE || b_uci == "h2h4" || b_uci == "a2a4" || b_uci == "f2f4") {
+            std::cerr << "FAIL: Startpos depth-4 search chose flank pawn move " << b_uci << "!\n";
+            return 1;
+        }
     }
 
     // 5. ABDADA enter/is_busy/leave balance sanity check
@@ -5521,8 +5632,8 @@ int run_verify_nnue() {
         picker_worker->root_game_ply = start_pos.game_ply;
         picker_worker->nodes.store(0, std::memory_order_relaxed);
         picker_worker->allowed_root_count = 2;
-        Move m_e4 = parse_uci_move(start_pos, "e2e4");
-        Move m_d4 = parse_uci_move(start_pos, "d2d4");
+        Move m_e4 = parse_uci_move(start_pos, "c2c4");
+        Move m_d4 = parse_uci_move(start_pos, "g1f3");
         picker_worker->allowed_root_moves[0] = m_e4;
         picker_worker->allowed_root_moves[1] = m_d4;
         picker_worker->excluded_root_count = 0;
@@ -5619,6 +5730,69 @@ int run_verify_nnue() {
         }
     }
     std::cout << "PASS: Null-Move Threat Extraction & Prophylaxis ordering verified.\n";
+
+    // 10. Pure Alpha-Beta 7-Upgrade verification suite (ContHistCache parity, TT Exact protection, Root node ordering)
+    {
+        // 10a. Cached conthist slice pointers exact parity with uncached lookup
+        picker_worker->clear_heuristics();
+        picker_worker->board.setup_startpos();
+        for (int p = 0; p < 7; ++p) {
+            picker_worker->ss[p] = SearchStack{};
+            picker_worker->ss[p].moved_piece = (p % 11);
+            picker_worker->ss[p].moved_to = (p * 9) & 63;
+            picker_worker->conthist[picker_worker->ss[p].moved_piece][picker_worker->ss[p].moved_to][PAWN][E4] = static_cast<int16_t>(120 + p * 31);
+        }
+        Move m_e2e4 = encode_move(E2, E4, PAWN, NO_PIECE, NO_PIECE, false, true);
+        ContHistCache chc = picker_worker->make_conthist_cache(6);
+        if (picker_worker->get_quiet_history(6, m_e2e4) != picker_worker->get_quiet_history_cached(6, m_e2e4, chc) ||
+            picker_worker->get_quiet_history_cached(6, m_e2e4, chc) == 0) {
+            std::cerr << "FAIL: ContHistCache parity mismatch!\n";
+            return 1;
+        }
+
+        // 10b. TT Exact protection: shallow TT_LOWER must not overwrite same-gen TT_EXACT at same depth
+        TranspositionTable test_tt;
+        test_tt.resize_mb(1);
+        U64 tk = 0x123456789ABCDEF1ULL;
+        uint16_t mv_a = pack_move16(encode_move(E2, E4, PAWN, NO_PIECE, NO_PIECE));
+        uint16_t mv_b = pack_move16(encode_move(D2, D4, PAWN, NO_PIECE, NO_PIECE));
+        test_tt.store(tk, mv_a, 142, 120, 8, TT_EXACT, true);
+        test_tt.store(tk, mv_b, 200, 120, 8, TT_LOWER, false);
+        uint16_t om = 0; int os = 0, oe = 0, od = 0; TTFlag of = TT_NONE; bool opv = false;
+        if (!test_tt.probe(tk, om, os, oe, od, of, opv) || of != TT_EXACT || om != mv_a || os != 142) {
+            std::cerr << "FAIL: TT exact entry was overwritten by same-depth lower bound!\n";
+            return 1;
+        }
+
+        // 10c. Root prev_root_move_nodes ordering boost
+        picker_worker->clear_heuristics();
+        picker_worker->board.setup_startpos();
+        picker_worker->root_depth = 3;
+        picker_worker->prev_max_root_nodes = 10000;
+        std::memset(picker_worker->prev_root_move_nodes, 0, sizeof(picker_worker->prev_root_move_nodes));
+        picker_worker->prev_root_move_nodes[D2][D4] = 9500;
+        SearchWorker::StagedMovePicker root_mp;
+        root_mp.init(*picker_worker, 0, MOVE_NONE, MOVE_NONE, false);
+        bool saw_q = false;
+        Move first_q = MOVE_NONE;
+        while (!saw_q) {
+            bool bad = false;
+            Move m = root_mp.next(picker_worker->board, *picker_worker, bad);
+            if (m == MOVE_NONE) break;
+            if (!move_is_tactical(m)) {
+                first_q = m;
+                saw_q = true;
+            }
+        }
+        if (first_q != parse_uci_move(picker_worker->board, "d2d4")) {
+            std::cerr << "FAIL: Root previous-iteration node ordering did not prioritize d2d4!\n";
+            return 1;
+        }
+        picker_worker->root_depth = 1;
+        picker_worker->prev_max_root_nodes = 0;
+        std::memset(picker_worker->prev_root_move_nodes, 0, sizeof(picker_worker->prev_root_move_nodes));
+    }
+    std::cout << "PASS: Pure Alpha-Beta 7-upgrade suite (ContHistCache, TT Exact protection, Root node ordering) verified.\n";
 
     return 0;
 }

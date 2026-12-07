@@ -5,6 +5,7 @@
   "type": "module",
   "main": "berserker-cli.js",
   "scripts": {
+    "dev": "tsx server.ts",
     "start": "node berserker-cli.js",
     "build:cpp": "make -C berserker_standalone",
     "test": "tsx --test tests/*.test.ts",

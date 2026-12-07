@@ -77,7 +77,7 @@ inline void set_isa_preference(SimdISA pref) {
 }
 
 // ============================================================================
-// Stockfish 19+ SFNNv16 Architecture Constants (nn-684d0e60e71d.nnue)
+// Stockfish 19+ SFNNv16 Architecture Constants (nn-cffaa7088d7d.nnue)
 // FullThreats (59808) + PP_3Wide (4560) + K32H3 (3 * 22528 = 67584)
 // L1 = 1024, L2 = 32, L3 = 32, RawLayerStacks = 192 (up to 192 stored)
 // ============================================================================
@@ -118,8 +118,8 @@ static constexpr int SF_BISHOP_VAL    = 825;
 static constexpr int SF_ROOK_VAL      = 1276;
 static constexpr int SF_QUEEN_VAL     = 2538;
 
-static constexpr const char* DEFAULT_NET_NAME = "nn-684d0e60e71d.nnue";
-static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-684d0e60e71d.nnue";
+static constexpr const char* DEFAULT_NET_NAME = "nn-cffaa7088d7d.nnue";
+static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-cffaa7088d7d.nnue";
 
 // Stockfish Piece enum layout (0=NO_PIECE, 1..6=W, 9..14=B)
 enum SFPiece : uint8_t {
