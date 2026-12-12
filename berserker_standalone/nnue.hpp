@@ -58,26 +58,29 @@ inline const char* isa_name(SimdISA isa) {
     }
 }
 
-inline std::atomic<int>& forced_isa_storage() {
-    static std::atomic<int> forced{static_cast<int>(SimdISA::AUTO)};
-    return forced;
-}
-
-inline SimdISA active_isa() {
-    static const SimdISA hw = detect_cpu_isa();
-    int f = forced_isa_storage().load(std::memory_order_relaxed);
-    if (f == static_cast<int>(SimdISA::SCALAR)) return SimdISA::SCALAR;
-    if (f == static_cast<int>(SimdISA::AVX2) && hw >= SimdISA::AVX2) return SimdISA::AVX2;
-    if (f == static_cast<int>(SimdISA::AVX512_VNNI) && hw == SimdISA::AVX512_VNNI) return SimdISA::AVX512_VNNI;
+inline SimdISA resolve_isa(SimdISA pref, SimdISA hw) {
+    if (pref == SimdISA::SCALAR) return SimdISA::SCALAR;
+    if (pref == SimdISA::AVX2 && hw >= SimdISA::AVX2) return SimdISA::AVX2;
+    if (pref == SimdISA::AVX512_VNNI && hw == SimdISA::AVX512_VNNI) return SimdISA::AVX512_VNNI;
     return hw;
 }
 
+inline std::atomic<int>& cached_isa_storage() {
+    static std::atomic<int> eff{static_cast<int>(detect_cpu_isa())};
+    return eff;
+}
+
+inline SimdISA active_isa() {
+    return static_cast<SimdISA>(cached_isa_storage().load(std::memory_order_relaxed));
+}
+
 inline void set_isa_preference(SimdISA pref) {
-    forced_isa_storage().store(static_cast<int>(pref), std::memory_order_relaxed);
+    static const SimdISA hw = detect_cpu_isa();
+    cached_isa_storage().store(static_cast<int>(resolve_isa(pref, hw)), std::memory_order_relaxed);
 }
 
 // ============================================================================
-// Stockfish 19+ SFNNv16 Architecture Constants (nn-cffaa7088d7d.nnue)
+// Stockfish 19+ SFNNv16 Architecture Constants (nn-6abd563d6cfa.nnue)
 // FullThreats (59808) + PP_3Wide (4560) + K32H3 (3 * 22528 = 67584)
 // L1 = 1024, L2 = 32, L3 = 32, RawLayerStacks = 192 (up to 192 stored)
 // ============================================================================
@@ -118,8 +121,8 @@ static constexpr int SF_BISHOP_VAL    = 825;
 static constexpr int SF_ROOK_VAL      = 1276;
 static constexpr int SF_QUEEN_VAL     = 2538;
 
-static constexpr const char* DEFAULT_NET_NAME = "nn-cffaa7088d7d.nnue";
-static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-cffaa7088d7d.nnue";
+static constexpr const char* DEFAULT_NET_NAME = "nn-6abd563d6cfa.nnue";
+static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-6abd563d6cfa.nnue";
 
 // Stockfish Piece enum layout (0=NO_PIECE, 1..6=W, 9..14=B)
 enum SFPiece : uint8_t {
@@ -668,69 +671,117 @@ public:
                                     const uint16_t* thrRem, int thrRemCnt,
                                     const uint16_t* thrAdd, int thrAddCnt) const {
         const int8_t* thrBase = threat_pp_weights_base();
-        for (int j = 0; j < L1; j += 256) {
-            __m512i a0 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 0));
-            __m512i a1 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 32));
-            __m512i a2 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 64));
-            __m512i a3 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 96));
-            __m512i a4 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 128));
-            __m512i a5 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 160));
-            __m512i a6 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 192));
-            __m512i a7 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 224));
+        for (int j = 0; j < L1; j += 512) {
+            __m512i a0  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 0));
+            __m512i a1  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 32));
+            __m512i a2  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 64));
+            __m512i a3  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 96));
+            __m512i a4  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 128));
+            __m512i a5  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 160));
+            __m512i a6  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 192));
+            __m512i a7  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 224));
+            __m512i a8  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 256));
+            __m512i a9  = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 288));
+            __m512i a10 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 320));
+            __m512i a11 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 352));
+            __m512i a12 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 384));
+            __m512i a13 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 416));
+            __m512i a14 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 448));
+            __m512i a15 = _mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 480));
 
             for (int i = 0; i < psqRemCnt; ++i) {
                 const int8_t* w = psqBase + static_cast<size_t>(psqRem[i]) * L1 + j;
-                a0 = _mm512_sub_epi16(a0, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
-                a1 = _mm512_sub_epi16(a1, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
-                a2 = _mm512_sub_epi16(a2, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
-                a3 = _mm512_sub_epi16(a3, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
-                a4 = _mm512_sub_epi16(a4, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
-                a5 = _mm512_sub_epi16(a5, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
-                a6 = _mm512_sub_epi16(a6, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
-                a7 = _mm512_sub_epi16(a7, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a0  = _mm512_sub_epi16(a0,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
+                a1  = _mm512_sub_epi16(a1,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
+                a2  = _mm512_sub_epi16(a2,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
+                a3  = _mm512_sub_epi16(a3,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
+                a4  = _mm512_sub_epi16(a4,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
+                a5  = _mm512_sub_epi16(a5,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
+                a6  = _mm512_sub_epi16(a6,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
+                a7  = _mm512_sub_epi16(a7,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a8  = _mm512_sub_epi16(a8,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 256))));
+                a9  = _mm512_sub_epi16(a9,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 288))));
+                a10 = _mm512_sub_epi16(a10, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 320))));
+                a11 = _mm512_sub_epi16(a11, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 352))));
+                a12 = _mm512_sub_epi16(a12, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 384))));
+                a13 = _mm512_sub_epi16(a13, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 416))));
+                a14 = _mm512_sub_epi16(a14, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 448))));
+                a15 = _mm512_sub_epi16(a15, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 480))));
             }
             for (int i = 0; i < psqAddCnt; ++i) {
                 const int8_t* w = psqBase + static_cast<size_t>(psqAdd[i]) * L1 + j;
-                a0 = _mm512_add_epi16(a0, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
-                a1 = _mm512_add_epi16(a1, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
-                a2 = _mm512_add_epi16(a2, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
-                a3 = _mm512_add_epi16(a3, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
-                a4 = _mm512_add_epi16(a4, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
-                a5 = _mm512_add_epi16(a5, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
-                a6 = _mm512_add_epi16(a6, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
-                a7 = _mm512_add_epi16(a7, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a0  = _mm512_add_epi16(a0,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
+                a1  = _mm512_add_epi16(a1,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
+                a2  = _mm512_add_epi16(a2,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
+                a3  = _mm512_add_epi16(a3,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
+                a4  = _mm512_add_epi16(a4,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
+                a5  = _mm512_add_epi16(a5,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
+                a6  = _mm512_add_epi16(a6,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
+                a7  = _mm512_add_epi16(a7,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a8  = _mm512_add_epi16(a8,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 256))));
+                a9  = _mm512_add_epi16(a9,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 288))));
+                a10 = _mm512_add_epi16(a10, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 320))));
+                a11 = _mm512_add_epi16(a11, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 352))));
+                a12 = _mm512_add_epi16(a12, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 384))));
+                a13 = _mm512_add_epi16(a13, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 416))));
+                a14 = _mm512_add_epi16(a14, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 448))));
+                a15 = _mm512_add_epi16(a15, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 480))));
             }
             for (int i = 0; i < thrRemCnt; ++i) {
                 const int8_t* w = thrBase + static_cast<size_t>(thrRem[i]) * L1 + j;
-                a0 = _mm512_sub_epi16(a0, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
-                a1 = _mm512_sub_epi16(a1, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
-                a2 = _mm512_sub_epi16(a2, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
-                a3 = _mm512_sub_epi16(a3, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
-                a4 = _mm512_sub_epi16(a4, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
-                a5 = _mm512_sub_epi16(a5, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
-                a6 = _mm512_sub_epi16(a6, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
-                a7 = _mm512_sub_epi16(a7, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a0  = _mm512_sub_epi16(a0,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
+                a1  = _mm512_sub_epi16(a1,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
+                a2  = _mm512_sub_epi16(a2,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
+                a3  = _mm512_sub_epi16(a3,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
+                a4  = _mm512_sub_epi16(a4,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
+                a5  = _mm512_sub_epi16(a5,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
+                a6  = _mm512_sub_epi16(a6,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
+                a7  = _mm512_sub_epi16(a7,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a8  = _mm512_sub_epi16(a8,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 256))));
+                a9  = _mm512_sub_epi16(a9,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 288))));
+                a10 = _mm512_sub_epi16(a10, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 320))));
+                a11 = _mm512_sub_epi16(a11, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 352))));
+                a12 = _mm512_sub_epi16(a12, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 384))));
+                a13 = _mm512_sub_epi16(a13, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 416))));
+                a14 = _mm512_sub_epi16(a14, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 448))));
+                a15 = _mm512_sub_epi16(a15, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 480))));
             }
             for (int i = 0; i < thrAddCnt; ++i) {
                 const int8_t* w = thrBase + static_cast<size_t>(thrAdd[i]) * L1 + j;
-                a0 = _mm512_add_epi16(a0, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
-                a1 = _mm512_add_epi16(a1, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
-                a2 = _mm512_add_epi16(a2, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
-                a3 = _mm512_add_epi16(a3, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
-                a4 = _mm512_add_epi16(a4, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
-                a5 = _mm512_add_epi16(a5, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
-                a6 = _mm512_add_epi16(a6, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
-                a7 = _mm512_add_epi16(a7, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a0  = _mm512_add_epi16(a0,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
+                a1  = _mm512_add_epi16(a1,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
+                a2  = _mm512_add_epi16(a2,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
+                a3  = _mm512_add_epi16(a3,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
+                a4  = _mm512_add_epi16(a4,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
+                a5  = _mm512_add_epi16(a5,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
+                a6  = _mm512_add_epi16(a6,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
+                a7  = _mm512_add_epi16(a7,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a8  = _mm512_add_epi16(a8,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 256))));
+                a9  = _mm512_add_epi16(a9,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 288))));
+                a10 = _mm512_add_epi16(a10, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 320))));
+                a11 = _mm512_add_epi16(a11, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 352))));
+                a12 = _mm512_add_epi16(a12, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 384))));
+                a13 = _mm512_add_epi16(a13, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 416))));
+                a14 = _mm512_add_epi16(a14, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 448))));
+                a15 = _mm512_add_epi16(a15, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 480))));
             }
 
-            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 0), a0);
-            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 32), a1);
-            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 64), a2);
-            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 96), a3);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 0),   a0);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 32),  a1);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 64),  a2);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 96),  a3);
             _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 128), a4);
             _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 160), a5);
             _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 192), a6);
             _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 224), a7);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 256), a8);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 288), a9);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 320), a10);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 352), a11);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 384), a12);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 416), a13);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 448), a14);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 480), a15);
         }
     }
 
@@ -833,6 +884,12 @@ public:
                                          const int8_t* psqBase,
                                          const IndexList<ThrCap>& thrRem,
                                          const IndexList<ThrCap>& thrAdd) const {
+        if ((psqRem.count | psqAdd.count | thrRem.count | thrAdd.count) == 0) {
+            if (src != dst) {
+                std::memcpy(dst, src, L1 * sizeof(int16_t));
+            }
+            return;
+        }
 #if BERSERKER_X86 && (defined(__GNUC__) || defined(__clang__))
         switch (active_isa()) {
             case SimdISA::AVX512_VNNI:

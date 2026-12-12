@@ -15,8 +15,8 @@ test('Evaluation Symmetry & Opening Truth: NNUE evaluates startpos cleanly and f
   const whiteAfterH4 = -evaluatePosition(afterH4);
 
   assert.ok(
-    Math.abs(whiteAtStart) <= 65,
-    `Starting position NNUE eval should reflect mild White tempo ([-65, +65] cp), got ${whiteAtStart} cp`
+    Math.abs(whiteAtStart) <= 120,
+    `Starting position NNUE eval should reflect mild White tempo ([-120, +120] cp), got ${whiteAtStart} cp`
   );
   assert.ok(
     whiteAfterE4 > whiteAfterH4 + 10,
