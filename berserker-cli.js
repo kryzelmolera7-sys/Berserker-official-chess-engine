@@ -2,7 +2,7 @@
 
 /**
  * ============================================================================
- * Berserker v0.8.0 Standalone C++17 SFNNv16 UCI Chess Engine Bridge
+ * Berserker 12 Standalone C++17 SFNNv16 UCI Chess Engine Bridge
  * ============================================================================
  * Launches the native C++17 Bitboard + Auto-Loading NNUE engine binary
  * (`berserker_standalone/berserker`, auto-compiled if absent) for maximum speed.
@@ -21,8 +21,8 @@ const __dirname = path.dirname(__filename);
 const CPP_DIR = path.join(__dirname, 'berserker_standalone');
 const CPP_BINARY = path.join(CPP_DIR, 'berserker');
 
-export const ENGINE_NAME = 'Berserker v0.8.0';
-export const ENGINE_VERSION = '0.8.0';
+export const ENGINE_NAME = 'Berserker 12';
+export const ENGINE_VERSION = '12.0.0';
 export const ENGINE_AUTHOR = 'Berserker Engine Team';
 export const DEFAULT_NET = 'nn-f12a5c2e781c.nnue';
 

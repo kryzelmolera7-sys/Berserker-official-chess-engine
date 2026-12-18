@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * BERSERKER v0.11.0-dev: PURE ALPHA-BETA C++17 BITBOARD + SFNNv16 NNUE ENGINE
+ * BERSERKER 12: PURE ALPHA-BETA C++17 BITBOARD + SFNNv16 NNUE ENGINE
  * ============================================================================
  * Architecture:
  * - Native C++17 Bitboard UCI Chess Engine with BMI2 PEXT / Magic Bitboards (O(1) sliders)
@@ -7099,7 +7099,7 @@ int main(int argc, char* argv[]) {
         if (cmd == "uci") {
             stop_and_join_search();
             std::lock_guard<std::mutex> lk(STDOUT_MTX);
-            std::cout << "id name Berserker v0.11.0-dev (Pure Alpha-Beta SFNNv16)\n"
+            std::cout << "id name Berserker 12\n"
                       << "id author Berserker Engine Team\n"
                       << "option name Hash type spin default 64 min 1 max 32768\n"
                       << "option name Threads type spin default 1 min 1 max 192\n"

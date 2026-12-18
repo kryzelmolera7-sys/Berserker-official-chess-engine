@@ -1236,25 +1236,26 @@ public:
 
         alignas(64) uint8_t ft_out[L1];
         alignas(64) uint8_t nnz_masks[32]{};
-        const __m256i zero = _mm256_setzero_si256();
-        const __m256i ft_max = _mm256_set1_epi16(FT_MAX_VAL);
-        for (int p = 0; p < 2; ++p) {
-            int offset = (L1 / 2) * p;
-            const __m256i* in0 = reinterpret_cast<const __m256i*>(&acc.acc[persp[p]][0]);
-            const __m256i* in1 = reinterpret_cast<const __m256i*>(&acc.acc[persp[p]][L1 / 2]);
-            __m256i* out = reinterpret_cast<__m256i*>(ft_out + offset);
-            for (int j = 0; j < (L1 / 2) / 32; ++j) {
-                __m256i s0a = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(in0[j * 2 + 0], ft_max), zero), 7);
-                __m256i s0b = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(in0[j * 2 + 1], ft_max), zero), 7);
-                __m256i s1a = _mm256_min_epi16(in1[j * 2 + 0], ft_max);
-                __m256i s1b = _mm256_min_epi16(in1[j * 2 + 1], ft_max);
-                __m256i pa = _mm256_mulhi_epi16(s0a, s1a);
-                __m256i pb = _mm256_mulhi_epi16(s0b, s1b);
-                __m256i compacted = _mm256_packus_epi16(pa, pb);
-                __m256i packed = _mm256_permute4x64_epi64(compacted, 0b11011000);
-                nnz_masks[p * 16 + j] = static_cast<uint8_t>(
-                    ~_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(packed, zero))) & 0xFFu);
-                out[j] = packed;
+        {
+            const __m256i zero = _mm256_setzero_si256();
+            const __m256i ft_max = _mm256_set1_epi16(FT_MAX_VAL);
+            for (int p = 0; p < 2; ++p) {
+                int offset = (L1 / 2) * p;
+                const __m256i* in0 = reinterpret_cast<const __m256i*>(&acc.acc[persp[p]][0]);
+                const __m256i* in1 = reinterpret_cast<const __m256i*>(&acc.acc[persp[p]][L1 / 2]);
+                __m256i* out = reinterpret_cast<__m256i*>(ft_out + offset);
+                for (int j = 0; j < (L1 / 2) / 32; ++j) {
+                    __m256i s0a = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(in0[j * 2 + 0], ft_max), zero), 7);
+                    __m256i s0b = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(in0[j * 2 + 1], ft_max), zero), 7);
+                    __m256i s1a = _mm256_min_epi16(in1[j * 2 + 0], ft_max);
+                    __m256i s1b = _mm256_min_epi16(in1[j * 2 + 1], ft_max);
+                    __m256i pa = _mm256_mulhi_epi16(s0a, s1a);
+                    __m256i pb = _mm256_mulhi_epi16(s0b, s1b);
+                    __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(pa, pb), 0b11011000);
+                    nnz_masks[p * 16 + j] = static_cast<uint8_t>(
+                        ~_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(packed, zero))) & 0xFFu);
+                    out[j] = packed;
+                }
             }
         }
 
@@ -1266,23 +1267,42 @@ public:
         __m256i a1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc0_biases[8]));
         __m256i a2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc0_biases[16]));
         __m256i a3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc0_biases[24]));
-        __m256i b0 = _mm256_setzero_si256();
-        __m256i b1 = _mm256_setzero_si256();
-        __m256i b2 = _mm256_setzero_si256();
-        __m256i b3 = _mm256_setzero_si256();
-        const uint32_t* in32 = reinterpret_cast<const uint32_t*>(ft_out);
-        for (int m = 0; m < 4; ++m) {
-            uint64_t mask = 0;
-            std::memcpy(&mask, &nnz_masks[m * 8], sizeof(mask));
-            int base_c = m << 6;
-            while ((mask & (mask - 1ULL)) != 0ULL) {
-                int bi = __builtin_ctzll(mask);
-                mask &= mask - 1ULL;
-                int bj = __builtin_ctzll(mask);
-                mask &= mask - 1ULL;
-                int c0 = base_c + bi;
-                int c1 = base_c + bj;
-                {
+        {
+            __m256i b0 = _mm256_setzero_si256();
+            __m256i b1 = _mm256_setzero_si256();
+            __m256i b2 = _mm256_setzero_si256();
+            __m256i b3 = _mm256_setzero_si256();
+            const uint32_t* in32 = reinterpret_cast<const uint32_t*>(ft_out);
+            for (int m = 0; m < 4; ++m) {
+                uint64_t mask = 0;
+                std::memcpy(&mask, &nnz_masks[m * 8], sizeof(mask));
+                int base_c = m << 6;
+                while ((mask & (mask - 1ULL)) != 0ULL) {
+                    int bi = __builtin_ctzll(mask);
+                    mask &= mask - 1ULL;
+                    int bj = __builtin_ctzll(mask);
+                    mask &= mask - 1ULL;
+                    int c0 = base_c + bi;
+                    int c1 = base_c + bj;
+                    {
+                        __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in32[c0]));
+                        const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c0 * FC0_OUT * 4]);
+                        a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
+                        a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16));
+                        a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
+                        a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
+                    }
+                    {
+                        __m256i inv1 = _mm256_set1_epi32(static_cast<int32_t>(in32[c1]));
+                        const __m256i* wptr1 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c1 * FC0_OUT * 4]);
+                        b0 = _mm256_add_epi32(b0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[0]), ones16));
+                        b1 = _mm256_add_epi32(b1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[1]), ones16));
+                        b2 = _mm256_add_epi32(b2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[2]), ones16));
+                        b3 = _mm256_add_epi32(b3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[3]), ones16));
+                    }
+                }
+                if (mask) {
+                    int c0 = base_c + __builtin_ctzll(mask);
                     __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in32[c0]));
                     const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c0 * FC0_OUT * 4]);
                     a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
@@ -1290,39 +1310,22 @@ public:
                     a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
                     a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
                 }
-                {
-                    __m256i inv1 = _mm256_set1_epi32(static_cast<int32_t>(in32[c1]));
-                    const __m256i* wptr1 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c1 * FC0_OUT * 4]);
-                    b0 = _mm256_add_epi32(b0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[0]), ones16));
-                    b1 = _mm256_add_epi32(b1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[1]), ones16));
-                    b2 = _mm256_add_epi32(b2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[2]), ones16));
-                    b3 = _mm256_add_epi32(b3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[3]), ones16));
-                }
             }
-            if (mask) {
-                int c0 = base_c + __builtin_ctzll(mask);
-                __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in32[c0]));
-                const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c0 * FC0_OUT * 4]);
-                a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
-                a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16));
-                a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
-                a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
-            }
+            a0 = _mm256_add_epi32(a0, b0);
+            a1 = _mm256_add_epi32(a1, b1);
+            a2 = _mm256_add_epi32(a2, b2);
+            a3 = _mm256_add_epi32(a3, b3);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[0]), a0);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[8]), a1);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[16]), a2);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[24]), a3);
         }
-        a0 = _mm256_add_epi32(a0, b0);
-        a1 = _mm256_add_epi32(a1, b1);
-        a2 = _mm256_add_epi32(a2, b2);
-        a3 = _mm256_add_epi32(a3, b3);
-        _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[0]), a0);
-        _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[8]), a1);
-        _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[16]), a2);
-        _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[24]), a3);
 
         alignas(64) uint8_t concat[FC2_IN];
-        const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
-
         uint32_t nz1 = 0;
         {
+            const __m256i zero = _mm256_setzero_si256();
+            const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
             __m256i w0 = _mm256_packs_epi32(a0, a1);
             __m256i w1 = _mm256_packs_epi32(a2, a3);
             __m256i sq0 = _mm256_srli_epi16(_mm256_mulhi_epi16(w0, w0), 5);
@@ -1342,17 +1345,36 @@ public:
         __m256i r1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc1_biases[8]));
         __m256i r2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc1_biases[16]));
         __m256i r3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc1_biases[24]));
-        __m256i q0 = _mm256_setzero_si256();
-        __m256i q1 = _mm256_setzero_si256();
-        __m256i q2 = _mm256_setzero_si256();
-        __m256i q3 = _mm256_setzero_si256();
-        const uint32_t* in1_32 = reinterpret_cast<const uint32_t*>(concat);
-        while ((nz1 & (nz1 - 1u)) != 0u) {
-            int c0 = __builtin_ctz(nz1);
-            nz1 &= nz1 - 1u;
-            int c1 = __builtin_ctz(nz1);
-            nz1 &= nz1 - 1u;
-            {
+        {
+            const uint32_t* in1_32 = reinterpret_cast<const uint32_t*>(concat);
+            while ((nz1 & (nz1 - 1u)) != 0u) {
+                int c0 = __builtin_ctz(nz1);
+                nz1 &= nz1 - 1u;
+                int c1 = __builtin_ctz(nz1);
+                nz1 &= nz1 - 1u;
+                __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c0]));
+                __m256i inv1 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c1]));
+                const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c0 * FC1_OUT * 4]);
+                const __m256i* wptr1 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c1 * FC1_OUT * 4]);
+                __m256i t0 = _mm256_add_epi32(
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16),
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[0]), ones16));
+                __m256i t1 = _mm256_add_epi32(
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16),
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[1]), ones16));
+                __m256i t2 = _mm256_add_epi32(
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16),
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[2]), ones16));
+                __m256i t3 = _mm256_add_epi32(
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16),
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[3]), ones16));
+                r0 = _mm256_add_epi32(r0, t0);
+                r1 = _mm256_add_epi32(r1, t1);
+                r2 = _mm256_add_epi32(r2, t2);
+                r3 = _mm256_add_epi32(r3, t3);
+            }
+            if (nz1) {
+                int c0 = __builtin_ctz(nz1);
                 __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c0]));
                 const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c0 * FC1_OUT * 4]);
                 r0 = _mm256_add_epi32(r0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
@@ -1360,30 +1382,11 @@ public:
                 r2 = _mm256_add_epi32(r2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
                 r3 = _mm256_add_epi32(r3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
             }
-            {
-                __m256i inv1 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c1]));
-                const __m256i* wptr1 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c1 * FC1_OUT * 4]);
-                q0 = _mm256_add_epi32(q0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[0]), ones16));
-                q1 = _mm256_add_epi32(q1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[1]), ones16));
-                q2 = _mm256_add_epi32(q2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[2]), ones16));
-                q3 = _mm256_add_epi32(q3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[3]), ones16));
-            }
         }
-        if (nz1) {
-            int c0 = __builtin_ctz(nz1);
-            __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c0]));
-            const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c0 * FC1_OUT * 4]);
-            r0 = _mm256_add_epi32(r0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
-            r1 = _mm256_add_epi32(r1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16));
-            r2 = _mm256_add_epi32(r2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
-            r3 = _mm256_add_epi32(r3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
-        }
-        r0 = _mm256_add_epi32(r0, q0);
-        r1 = _mm256_add_epi32(r1, q1);
-        r2 = _mm256_add_epi32(r2, q2);
-        r3 = _mm256_add_epi32(r3, q3);
 
         {
+            const __m256i zero = _mm256_setzero_si256();
+            const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
             __m256i w0 = _mm256_packs_epi32(r0, r1);
             __m256i w1 = _mm256_packs_epi32(r2, r3);
             __m256i sq0 = _mm256_srli_epi16(_mm256_mulhi_epi16(w0, w0), 3);
