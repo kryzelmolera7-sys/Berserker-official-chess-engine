@@ -5,7 +5,7 @@
  * Architecture:
  * - Native C++17 Bitboard UCI Chess Engine with BMI2 PEXT / Magic Bitboards (O(1) sliders)
  * - Auto-loading Stockfish 19+ SFNNv16 NNUE (FullThreats + PP_3Wide + K32H3,
- *   nn-6abd563d6cfa.nnue) with Finny Tables, AVX512-VNNI/AVX2/Scalar SIMD, single-pass
+ *   nn-f12a5c2e781c.nnue) with Finny Tables, AVX512-VNNI/AVX2/Scalar SIMD, single-pass
  *   accumulator updates, lazy DirtyThreats pruning, and HCE fallback
  * - Objective truth-seeking eval + Eval-Band & Sharpness Dynamic Contempt
  * - Search: 100% Pure Iterative Deepening PVS + Tight Aspiration Windows +
@@ -2175,10 +2175,8 @@ void refresh_accumulator(const Board& b, BerserkerNNUE::Accumulator& acc, int pe
     acc.computed[persp] = true;
 }
 
-void refresh_accumulator_finny(const Board& b, BerserkerNNUE::Accumulator& acc, int persp,
-                               BerserkerNNUE::FinnyCache& cache) {
-    int ksq = b.bb[persp][KING] ? lsb(b.bb[persp][KING]) : (persp == WHITE ? E1 : E8);
-    int block = b.k32h3_block(persp);
+inline BerserkerNNUE::FinnyEntry& sync_finny_entry(const uint8_t* pieces, int persp, int ksq, int block,
+                                                  BerserkerNNUE::FinnyCache& cache) {
     const int8_t* psqBase = NNUE.psq_weights_for_block(block);
     BerserkerNNUE::FinnyEntry& entry = cache.entries[block][ksq][persp];
 
@@ -2186,16 +2184,16 @@ void refresh_accumulator_finny(const Board& b, BerserkerNNUE::Accumulator& acc, 
 #if defined(__AVX2__)
     {
         __m256i old0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(entry.pieces));
-        __m256i new0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b.sf_pieces));
+        __m256i new0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pieces));
         __m256i old1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(entry.pieces + 32));
-        __m256i new1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b.sf_pieces + 32));
+        __m256i new1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pieces + 32));
         uint32_t m0 = ~static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(old0, new0)));
         uint32_t m1 = ~static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(old1, new1)));
         U64 diff = static_cast<U64>(m0) | (static_cast<U64>(m1) << 32);
         while (diff) {
             int sq = pop_lsb(diff);
             uint8_t old_pc = entry.pieces[sq];
-            uint8_t new_pc = b.sf_pieces[sq];
+            uint8_t new_pc = pieces[sq];
             if (old_pc != 0) psqRem.push_back(BerserkerNNUE::k32h3_make_index(persp, sq, old_pc, ksq));
             if (new_pc != 0) psqAdd.push_back(BerserkerNNUE::k32h3_make_index(persp, sq, new_pc, ksq));
             entry.pieces[sq] = new_pc;
@@ -2204,7 +2202,7 @@ void refresh_accumulator_finny(const Board& b, BerserkerNNUE::Accumulator& acc, 
 #else
     for (int sq = 0; sq < 64; ++sq) {
         uint8_t old_pc = entry.pieces[sq];
-        uint8_t new_pc = b.sf_pieces[sq];
+        uint8_t new_pc = pieces[sq];
         if (old_pc != new_pc) {
             if (old_pc != 0) psqRem.push_back(BerserkerNNUE::k32h3_make_index(persp, sq, old_pc, ksq));
             if (new_pc != 0) psqAdd.push_back(BerserkerNNUE::k32h3_make_index(persp, sq, new_pc, ksq));
@@ -2212,14 +2210,23 @@ void refresh_accumulator_finny(const Board& b, BerserkerNNUE::Accumulator& acc, 
         }
     }
 #endif
-    entry.pieceBB = b.occ[2];
 
     BerserkerNNUE::IndexList<384> emptyThrRem, emptyThrAdd;
     if (psqRem.count > 0 || psqAdd.count > 0) {
         NNUE.apply_feature_lists(entry.acc, psqRem, psqAdd, psqBase, emptyThrRem, emptyThrAdd);
     }
+    return entry;
+}
 
-    BerserkerNNUE::IndexList<384> thrAdd;
+void refresh_accumulator_finny(const Board& b, BerserkerNNUE::Accumulator& acc, int persp,
+                               BerserkerNNUE::FinnyCache& cache) {
+    int ksq = b.bb[persp][KING] ? lsb(b.bb[persp][KING]) : (persp == WHITE ? E1 : E8);
+    int block = b.k32h3_block(persp);
+    const int8_t* psqBase = NNUE.psq_weights_for_block(block);
+    BerserkerNNUE::FinnyEntry& entry = sync_finny_entry(b.sf_pieces, persp, ksq, block, cache);
+    entry.pieceBB = b.occ[2];
+
+    BerserkerNNUE::IndexList<384> emptyThrRem, thrAdd;
     append_active_threats_and_pp(b, persp, ksq, thrAdd);
     BerserkerNNUE::IndexList<8> noPsq;
     NNUE.apply_feature_lists_copy(entry.acc, acc.acc[persp], noPsq, noPsq, psqBase, emptyThrRem, thrAdd);
@@ -3528,13 +3535,16 @@ struct alignas(64) SearchWorker {
                 int steps = 0;
                 while (cur[persp] > 0 && !acc_stack[cur[persp]].computed[persp]) {
                     const auto& d = acc_stack[cur[persp]].dirties;
-                    if (d.blockBefore[persp] != block[persp] || d.dp.pc == own_king[persp]) {
-                        need_ref[persp] = true;
-                        break;
-                    }
-                    if (d.dp.pc != 0 && ++steps > 8) {
-                        need_ref[persp] = true;
-                        break;
+                    if (d.dp.pc != 0) {
+                        if (d.blockBefore[persp] != block[persp] ||
+                            (d.dp.pc == own_king[persp] && d.dp.from != d.dp.to)) {
+                            need_ref[persp] = true;
+                            break;
+                        }
+                        if (++steps > 8) {
+                            need_ref[persp] = true;
+                            break;
+                        }
                     }
                     cur[persp]--;
                 }
@@ -3571,36 +3581,32 @@ struct alignas(64) SearchWorker {
 
         for (int persp = 0; persp < 2; ++persp) {
             if (acc_stack[ply].computed[persp]) continue;
-            int block_now = board.k32h3_block(persp);
-            uint8_t own_sf_king = BerserkerNNUE::to_sf_piece(persp, KING);
-            int cur = ply;
-            bool need_refresh = false;
-            int steps = 0;
-            while (cur > 0 && !acc_stack[cur].computed[persp]) {
-                const auto& d = acc_stack[cur].dirties;
-                if (d.blockBefore[persp] != block_now || d.dp.pc == own_sf_king) {
-                    need_refresh = true;
-                    break;
+            const int block_now = board.k32h3_block(persp);
+            const int ksq_now = board.bb[persp][KING] ? lsb(board.bb[persp][KING]) : (persp == WHITE ? E1 : E8);
+            const uint8_t own_sf_king = BerserkerNNUE::to_sf_piece(persp, KING);
+
+            auto try_forward_sync = [&](int target_ply, int target_block, int target_ksq, int max_steps) -> bool {
+                int cur = target_ply;
+                int steps = 0;
+                while (cur > 0 && !acc_stack[cur].computed[persp]) {
+                    const auto& d = acc_stack[cur].dirties;
+                    if (d.dp.pc != 0) {
+                        if (d.blockBefore[persp] != target_block) return false;
+                        if (d.dp.pc == own_sf_king && (d.dp.from != target_ksq || d.dp.to != target_ksq)) return false;
+                        if (++steps > max_steps) return false;
+                    }
+                    cur--;
                 }
-                if (d.dp.pc != 0 && ++steps > 8) {
-                    need_refresh = true;
-                    break;
-                }
-                cur--;
-            }
-            if (need_refresh || !acc_stack[cur].computed[persp]) {
-                refresh_accumulator_finny(board, acc_stack[ply], persp, finny_cache);
-            } else {
-                int ksq = board.bb[persp][KING] ? lsb(board.bb[persp][KING]) : (persp == WHITE ? E1 : E8);
-                const int8_t* psqBase = NNUE.psq_weights_for_block(block_now);
-                for (int s = std::max(1, cur + 1); s <= ply; ++s) {
+                if (!acc_stack[cur].computed[persp]) return false;
+                const int8_t* psqBase = NNUE.psq_weights_for_block(target_block);
+                for (int s = std::max(1, cur + 1); s <= target_ply; ++s) {
                     const auto& d = acc_stack[s].dirties;
                     if (d.dp.pc != 0) {
                         BerserkerNNUE::IndexList<8> psqRem, psqAdd;
                         BerserkerNNUE::IndexList<384> thrRem, thrAdd;
-                        append_changed_psq(persp, ksq, d.dp, psqRem, psqAdd);
-                        append_changed_threats(persp, ksq, d.dts, thrRem, thrAdd);
-                        append_changed_pp(persp, ksq, d.dpps, thrRem, thrAdd);
+                        append_changed_psq(persp, target_ksq, d.dp, psqRem, psqAdd);
+                        append_changed_threats(persp, target_ksq, d.dts, thrRem, thrAdd);
+                        append_changed_pp(persp, target_ksq, d.dpps, thrRem, thrAdd);
                         NNUE.apply_feature_lists_copy(acc_stack[s - 1].acc[persp], acc_stack[s].acc[persp],
                                                       psqRem, psqAdd, psqBase, thrRem, thrAdd);
                     } else {
@@ -3609,6 +3615,43 @@ struct alignas(64) SearchWorker {
                     }
                     acc_stack[s].computed[persp] = true;
                 }
+                return true;
+            };
+
+            if (try_forward_sync(ply, block_now, ksq_now, 8)) continue;
+
+            bool hybrid_done = false;
+            if (ply > 0 && board.total_pieces >= 10) {
+                const auto& d = acc_stack[ply].dirties;
+                if (d.dp.pc != 0) {
+                    const int old_block = d.blockBefore[persp];
+                    const int old_ksq = (d.dp.pc == own_sf_king) ? d.dp.from : ksq_now;
+                    if (((old_ksq ^ ksq_now) & 4) == 0 && (old_block != block_now || old_ksq != ksq_now)) {
+                        if (try_forward_sync(ply - 1, old_block, old_ksq, 6)) {
+                            alignas(32) uint8_t prev_pieces[64];
+                            std::memcpy(prev_pieces, board.sf_pieces, 64);
+                            if (d.dp.to < 64) prev_pieces[d.dp.to] = 0;
+                            if (d.dp.add_sq < 64) prev_pieces[d.dp.add_sq] = 0;
+                            if (d.dp.remove_sq < 64) prev_pieces[d.dp.remove_sq] = d.dp.remove_pc;
+                            prev_pieces[d.dp.from] = d.dp.pc;
+
+                            BerserkerNNUE::FinnyEntry& oldFinny = sync_finny_entry(prev_pieces, persp, old_ksq, old_block, finny_cache);
+                            BerserkerNNUE::FinnyEntry& newFinny = sync_finny_entry(board.sf_pieces, persp, ksq_now, block_now, finny_cache);
+                            newFinny.pieceBB = board.occ[2];
+
+                            BerserkerNNUE::IndexList<384> thrRem, thrAdd;
+                            append_changed_threats(persp, ksq_now, d.dts, thrRem, thrAdd);
+                            append_changed_pp(persp, ksq_now, d.dpps, thrRem, thrAdd);
+                            NNUE.apply_hybrid_feature_lists(acc_stack[ply - 1].acc[persp], acc_stack[ply].acc[persp],
+                                                            oldFinny.acc, newFinny.acc, thrRem, thrAdd);
+                            acc_stack[ply].computed[persp] = true;
+                            hybrid_done = true;
+                        }
+                    }
+                }
+            }
+            if (!hybrid_done) {
+                refresh_accumulator_finny(board, acc_stack[ply], persp, finny_cache);
             }
         }
     }
@@ -3965,7 +4008,11 @@ struct alignas(64) SearchWorker {
         MoveList cap_list;
         int cap_idx = 0;
         MoveList quiet_list;
+        int quiet_raw_hist[256]{};
+        uint8_t quiet_thr_flag[256]{};
         int quiet_idx = 0;
+        int quiet_sort_end = 0;
+        bool quiet_sorted = false;
         Move bad_caps[64];
         int bad_see[64];
         int bad_count = 0;
@@ -3991,6 +4038,8 @@ struct alignas(64) SearchWorker {
             skip_cm = false;
             cap_idx = 0;
             quiet_idx = 0;
+            quiet_sort_end = 0;
+            quiet_sorted = false;
             bad_count = 0;
             bad_idx = 0;
             cap_list.count = 0;
@@ -4012,9 +4061,69 @@ struct alignas(64) SearchWorker {
             }
         }
 
-        inline Move next(const Board& b, const SearchWorker& w, bool& is_bad_capture, int* out_bad_see = nullptr) {
+        inline void sort_good_quiets() {
+            const int start = quiet_idx;
+            int p_end = start;
+            for (int i = start; i < quiet_list.count; ++i) {
+                if (quiet_list.scores[i] >= -4500) {
+                    Move mv = quiet_list.moves[i];
+                    int sc = quiet_list.scores[i];
+                    int rh = quiet_raw_hist[i];
+                    uint8_t tf = quiet_thr_flag[i];
+                    if (i != p_end) {
+                        quiet_list.moves[i] = quiet_list.moves[p_end];
+                        quiet_list.scores[i] = quiet_list.scores[p_end];
+                        quiet_raw_hist[i] = quiet_raw_hist[p_end];
+                        quiet_thr_flag[i] = quiet_thr_flag[p_end];
+                    }
+                    int j = p_end;
+                    while (j > start && quiet_list.scores[j - 1] < sc) {
+                        quiet_list.moves[j] = quiet_list.moves[j - 1];
+                        quiet_list.scores[j] = quiet_list.scores[j - 1];
+                        quiet_raw_hist[j] = quiet_raw_hist[j - 1];
+                        quiet_thr_flag[j] = quiet_thr_flag[j - 1];
+                        --j;
+                    }
+                    quiet_list.moves[j] = mv;
+                    quiet_list.scores[j] = sc;
+                    quiet_raw_hist[j] = rh;
+                    quiet_thr_flag[j] = tf;
+                    ++p_end;
+                }
+            }
+            quiet_sort_end = p_end;
+            quiet_sorted = true;
+        }
+
+        inline int pick_next_quiet_idx() {
+            if (quiet_idx == 3 && !quiet_sorted && quiet_list.count - quiet_idx > 6) {
+                sort_good_quiets();
+            }
+            if (!quiet_sorted || quiet_idx >= quiet_sort_end) {
+                int best_i = quiet_idx;
+                int best_s = quiet_list.scores[quiet_idx];
+                for (int i = quiet_idx + 1; i < quiet_list.count; ++i) {
+                    if (quiet_list.scores[i] > best_s) {
+                        best_s = quiet_list.scores[i];
+                        best_i = i;
+                    }
+                }
+                if (best_i != quiet_idx) {
+                    std::swap(quiet_list.moves[quiet_idx], quiet_list.moves[best_i]);
+                    std::swap(quiet_list.scores[quiet_idx], quiet_list.scores[best_i]);
+                    std::swap(quiet_raw_hist[quiet_idx], quiet_raw_hist[best_i]);
+                    std::swap(quiet_thr_flag[quiet_idx], quiet_thr_flag[best_i]);
+                }
+            }
+            return quiet_idx++;
+        }
+
+        inline Move next(const Board& b, const SearchWorker& w, bool& is_bad_capture,
+                         int* out_bad_see = nullptr, int* out_qhist = nullptr,
+                         bool* out_from_thr = nullptr, bool* out_has_qhist = nullptr) {
             is_bad_capture = false;
             if (out_bad_see) *out_bad_see = 0;
+            if (out_has_qhist) *out_has_qhist = false;
             while (true) {
                 switch (stage) {
                     case STAGE_TT: {
@@ -4152,6 +4261,8 @@ struct alignas(64) SearchWorker {
                         for (int i = 0; i < quiet_list.count; ++i) {
                             Move m = quiet_list.moves[i];
                             if (move_is_tactical(m)) {
+                                quiet_raw_hist[i] = 0;
+                                quiet_thr_flag[i] = 0;
                                 quiet_list.scores[i] = -50000 + see(b, m);
                                 continue;
                             }
@@ -4160,6 +4271,8 @@ struct alignas(64) SearchWorker {
                             int to = move_to(m);
                             bool from_thr = (threats.threatened_by_lesser & bit(from)) != 0;
                             int s = w.get_quiet_history_cached(ply, m, ch_cache, from_thr);
+                            quiet_raw_hist[i] = s;
+                            quiet_thr_flag[i] = from_thr ? 1 : 0;
                             if (ply == 0 && w.root_depth >= 2 && w.prev_max_root_nodes > 0) {
                                 s += static_cast<int>((w.prev_root_move_nodes[from][to] * 3500ULL) / w.prev_max_root_nodes);
                             }
@@ -4193,15 +4306,20 @@ struct alignas(64) SearchWorker {
                             quiet_list.scores[i] = s;
                         }
                         quiet_idx = 0;
+                        quiet_sort_end = 0;
+                        quiet_sorted = false;
                         stage = STAGE_QUIETS;
                         break;
                     }
                     case STAGE_QUIETS: {
                         while (quiet_idx < quiet_list.count) {
-                            Move m = pick_next_move(quiet_list, quiet_idx);
-                            quiet_idx++;
+                            int cur_i = pick_next_quiet_idx();
+                            Move m = quiet_list.moves[cur_i];
                             if (m == tt_move || m == killer0 ||
                                 (m == killer1 && !skip_k1) || (m == cm && !skip_cm)) continue;
+                            if (out_qhist) *out_qhist = quiet_raw_hist[cur_i];
+                            if (out_from_thr) *out_from_thr = (quiet_thr_flag[cur_i] != 0);
+                            if (out_has_qhist) *out_has_qhist = true;
                             return m;
                         }
                         stage = STAGE_BAD_CAPTURES;
@@ -4722,6 +4840,8 @@ struct alignas(64) SearchWorker {
                 int verif = pvs(depth - 1 - R, ply, beta - 1, beta, prev_move, false, false);
                 if (STOP_SEARCH.load(std::memory_order_relaxed)) return 0;
                 if (verif >= beta) return null_score;
+            } else if (null_score >= beta - 57 && std::abs(beta) < MATE_BOUND) {
+                depth--;
             }
         }
 
@@ -4847,7 +4967,11 @@ struct alignas(64) SearchWorker {
             };
 
             if (!in_deferred_pass) {
-                m = picker.next(board, *this, is_bad_cap, &cur_bad_see);
+                int cached_qhist = 0;
+                bool cached_from_thr = false;
+                bool has_cached_qhist = false;
+                m = picker.next(board, *this, is_bad_cap, &cur_bad_see,
+                                &cached_qhist, &cached_from_thr, &has_cached_qhist);
                 if (m == MOVE_NONE) {
                     if (def_count > 0) {
                         if (!is_root && !is_pv && excluded == MOVE_NONE && !STOP_SEARCH.load(std::memory_order_relaxed)) {
@@ -4879,10 +5003,15 @@ struct alignas(64) SearchWorker {
 
                 tactical = move_is_tactical(m);
                 if (!tactical) {
-                    if (depth >= 3 && legal >= 1) picker.ensure_threats(board);
-                    from_thr = picker.threats.computed && ((picker.threats.threatened_by_lesser & bit(move_from(m))) != 0);
-                    picker.ensure_ch_cache(*this);
-                    q_hist = get_quiet_history_cached(ply, m, picker.ch_cache, from_thr);
+                    if (has_cached_qhist) {
+                        from_thr = cached_from_thr;
+                        q_hist = cached_qhist;
+                    } else {
+                        if (depth >= 3 && legal >= 1) picker.ensure_threats(board);
+                        from_thr = picker.threats.computed && ((picker.threats.threatened_by_lesser & bit(move_from(m))) != 0);
+                        picker.ensure_ch_cache(*this);
+                        q_hist = get_quiet_history_cached(ply, m, picker.ch_cache, from_thr);
+                    }
                 } else {
                     q_hist = 0;
                 }
@@ -6777,6 +6906,114 @@ int run_verify_nnue() {
         }
     }
     std::cout << "PASS: Pure-NPS & Compact 6-Entry TT Suite (BMI2 PEXT parity, zero-float WDL LUT, 6-bucket TT, incremental material) verified.\n";
+
+    // 17. Hybrid Same-Half King/Block Accumulator + StagedMovePicker Cached Quiet History Parity Suite
+    {
+        static const char* HYB_FENS[] = {
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "1rk1b2r/pppp1ppp/8/8/8/8/PPPP1PPP/1R3K1R w BHbh - 0 1",
+            "r2q1rk1/ppp2ppp/2n1bn2/3pp3/3PP3/2N1BN2/PPP1QPPP/R3K2R w KQ - 0 8"
+        };
+        for (const char* fen : HYB_FENS) {
+            Board hb;
+            hb.setup_fen(fen);
+            picker_worker->board = hb;
+            picker_worker->finny_cache.clear(NNUE.get_biases());
+            picker_worker->finny_epoch = NNUE_EPOCH;
+            refresh_accumulator(hb, picker_worker->acc_stack[0], WHITE);
+            refresh_accumulator(hb, picker_worker->acc_stack[0], BLACK);
+
+            // 17a. Multi-ply lazy ancestor + same-half king move / queen capture hybrid update
+            MoveList mlist;
+            generate_pseudo_moves<GEN_ALL>(hb, mlist);
+            for (int i = 0; i < mlist.count; ++i) {
+                Move m1 = mlist.moves[i];
+                UndoInfo u1;
+                BerserkerNNUE::Dirties d1;
+                Board b1 = hb;
+                if (!b1.make_move(m1, u1, &d1)) continue;
+                // Deliberately keep acc_stack[1] uncomputed, then test legal king/queen-capture/pawn moves at ply 2
+                MoveList mlist2;
+                generate_pseudo_moves<GEN_ALL>(b1, mlist2);
+                int checked2 = 0;
+                for (int j = 0; j < mlist2.count && checked2 < 12; ++j) {
+                    Move m2 = mlist2.moves[j];
+                    if (::move_piece(m2) != KING && move_captured(m2) != QUEEN && (j % 5 != 0)) continue;
+                    UndoInfo u2;
+                    BerserkerNNUE::Dirties d2;
+                    if (!b1.make_move(m2, u2, &d2)) continue;
+                    checked2++;
+
+                    picker_worker->board = b1;
+                    picker_worker->acc_stack[1].dirties = d1;
+                    picker_worker->acc_stack[1].computed[0] = picker_worker->acc_stack[1].computed[1] = false;
+                    picker_worker->acc_stack[2].dirties = d2;
+                    picker_worker->acc_stack[2].computed[0] = picker_worker->acc_stack[2].computed[1] = false;
+                    picker_worker->ensure_accumulator(2);
+
+                    BerserkerNNUE::Accumulator ref_acc;
+                    refresh_accumulator(b1, ref_acc, WHITE);
+                    refresh_accumulator(b1, ref_acc, BLACK);
+                    static constexpr U64 QS17 = 0x0F0F0F0F0F0F0F0FULL;
+                    U64 pw17 = b1.bb[WHITE][PAWN] | b1.bb[BLACK][PAWN];
+                    int lay17 = !pw17 ? 2 : ((pw17 & QS17) && (pw17 & ~QS17)) ? 0 : 1;
+                    int st2 = NNUE.raw_layer_stack_index(b1.total_pieces,
+                        b1.bb[b1.side][QUEEN] ? 1 : 0, b1.bb[b1.side ^ 1][QUEEN] ? 1 : 0,
+                        lay17, std::max(b1.officers[WHITE], b1.officers[BLACK]) >= 2);
+                    int ev_inc = NNUE.evaluate_internal(picker_worker->acc_stack[2], b1.side, st2);
+                    int ev_ref = NNUE.evaluate_internal(ref_acc, b1.side, st2);
+                    int ev_sca = NNUE.evaluate_internal_scalar_ref(picker_worker->acc_stack[2], b1.side, st2);
+                    if (ev_inc != ev_ref || ev_inc != ev_sca ||
+                        std::memcmp(picker_worker->acc_stack[2].acc, ref_acc.acc, sizeof(ref_acc.acc)) != 0) {
+                        std::cerr << "FAIL: Hybrid 2-ply accumulator parity mismatch after "
+                                  << move_to_uci(m1, true) << " -> " << move_to_uci(m2, true)
+                                  << " on " << fen << "\n";
+                        return 1;
+                    }
+                    b1.make_move_commit_undo(m2, u2);
+                }
+            }
+
+            // 17b. StagedMovePicker cached q_hist & from_thr + partial sort multiset parity
+            picker_worker->clear_heuristics();
+            picker_worker->board = hb;
+            picker_worker->ss[1] = SearchStack{};
+            picker_worker->ss[1].moved_piece = PAWN;
+            picker_worker->ss[1].moved_to = E4;
+            for (int f = 0; f < 64; ++f) {
+                for (int t = 0; t < 64; ++t) {
+                    picker_worker->history[hb.side][f][t] = ((f * 131 + t * 17) % 14000) - 7000;
+                    picker_worker->threat_hist[hb.side][1][f][t] = static_cast<int16_t>(((f * 29 + t * 7) % 6000) - 3000);
+                }
+            }
+            SearchWorker::StagedMovePicker smp;
+            smp.init(*picker_worker, 2, MOVE_NONE, MOVE_NONE, false);
+            int quiet_seen = 0;
+            while (true) {
+                bool is_bc = false;
+                int bsee = 0, qh = 0;
+                bool fthr = false, has_qh = false;
+                Move pm = smp.next(hb, *picker_worker, is_bc, &bsee, &qh, &fthr, &has_qh);
+                if (pm == MOVE_NONE) break;
+                if (has_qh) {
+                    quiet_seen++;
+                    smp.ensure_threats(hb);
+                    bool exp_thr = (smp.threats.threatened_by_lesser & bit(move_from(pm))) != 0;
+                    int exp_qh = picker_worker->get_quiet_history_cached(2, pm, smp.ch_cache, exp_thr);
+                    if (fthr != exp_thr || qh != exp_qh) {
+                        std::cerr << "FAIL: StagedMovePicker cached q_hist/from_thr mismatch for "
+                                  << move_to_uci(pm) << " (" << qh << " vs " << exp_qh << ")\n";
+                        return 1;
+                    }
+                }
+            }
+            if (quiet_seen < 10) {
+                std::cerr << "FAIL: Expected >= 10 Stage-Quiets moves in Suite 17!\n";
+                return 1;
+            }
+        }
+    }
+    std::cout << "PASS: Suite 17 (2-ply Hybrid Same-Half Accumulator, Dual-Unrolled fc0/fc1, & StagedMovePicker Cached Quiet History/Partial Sort) verified.\n";
 
     return 0;
 }

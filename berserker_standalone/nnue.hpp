@@ -80,7 +80,7 @@ inline void set_isa_preference(SimdISA pref) {
 }
 
 // ============================================================================
-// Stockfish 19+ SFNNv16 Architecture Constants (nn-6abd563d6cfa.nnue)
+// Stockfish 19+ SFNNv16 Architecture Constants (nn-f12a5c2e781c.nnue)
 // FullThreats (59808) + PP_3Wide (4560) + K32H3 (3 * 22528 = 67584)
 // L1 = 1024, L2 = 32, L3 = 32, RawLayerStacks = 192 (up to 192 stored)
 // ============================================================================
@@ -121,8 +121,8 @@ static constexpr int SF_BISHOP_VAL    = 825;
 static constexpr int SF_ROOK_VAL      = 1276;
 static constexpr int SF_QUEEN_VAL     = 2538;
 
-static constexpr const char* DEFAULT_NET_NAME = "nn-6abd563d6cfa.nnue";
-static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-6abd563d6cfa.nnue";
+static constexpr const char* DEFAULT_NET_NAME = "nn-f12a5c2e781c.nnue";
+static constexpr const char* DEFAULT_NET_URL  = "https://data.stockfishchess.org/nn/nn-f12a5c2e781c.nnue";
 
 // Stockfish Piece enum layout (0=NO_PIECE, 1..6=W, 9..14=B)
 enum SFPiece : uint8_t {
@@ -918,6 +918,176 @@ public:
         apply_feature_lists_copy(dst, dst, psqRem, psqAdd, psqBase, thrRem, thrAdd);
     }
 
+#if BERSERKER_X86 && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((noinline, target("avx512bw,avx512vl,avx512vnni")))
+    void apply_hybrid_avx512(const int16_t* src, int16_t* dst,
+                             const int16_t* oldPsq, const int16_t* newPsq,
+                             const uint16_t* thrRem, int thrRemCnt,
+                             const uint16_t* thrAdd, int thrAddCnt) const {
+        const int8_t* thrBase = threat_pp_weights_base();
+        for (int j = 0; j < L1; j += 512) {
+            __m512i a0  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 0)),   _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 0))),   _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 0)));
+            __m512i a1  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 32)),  _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 32))),  _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 32)));
+            __m512i a2  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 64)),  _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 64))),  _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 64)));
+            __m512i a3  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 96)),  _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 96))),  _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 96)));
+            __m512i a4  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 128)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 128))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 128)));
+            __m512i a5  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 160)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 160))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 160)));
+            __m512i a6  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 192)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 192))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 192)));
+            __m512i a7  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 224)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 224))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 224)));
+            __m512i a8  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 256)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 256))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 256)));
+            __m512i a9  = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 288)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 288))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 288)));
+            __m512i a10 = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 320)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 320))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 320)));
+            __m512i a11 = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 352)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 352))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 352)));
+            __m512i a12 = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 384)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 384))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 384)));
+            __m512i a13 = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 416)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 416))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 416)));
+            __m512i a14 = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 448)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 448))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 448)));
+            __m512i a15 = _mm512_add_epi16(_mm512_sub_epi16(_mm512_load_si512(reinterpret_cast<const __m512i*>(src + j + 480)), _mm512_load_si512(reinterpret_cast<const __m512i*>(oldPsq + j + 480))), _mm512_load_si512(reinterpret_cast<const __m512i*>(newPsq + j + 480)));
+
+            for (int i = 0; i < thrRemCnt; ++i) {
+                const int8_t* w = thrBase + static_cast<size_t>(thrRem[i]) * L1 + j;
+                a0  = _mm512_sub_epi16(a0,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
+                a1  = _mm512_sub_epi16(a1,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
+                a2  = _mm512_sub_epi16(a2,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
+                a3  = _mm512_sub_epi16(a3,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
+                a4  = _mm512_sub_epi16(a4,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
+                a5  = _mm512_sub_epi16(a5,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
+                a6  = _mm512_sub_epi16(a6,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
+                a7  = _mm512_sub_epi16(a7,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a8  = _mm512_sub_epi16(a8,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 256))));
+                a9  = _mm512_sub_epi16(a9,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 288))));
+                a10 = _mm512_sub_epi16(a10, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 320))));
+                a11 = _mm512_sub_epi16(a11, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 352))));
+                a12 = _mm512_sub_epi16(a12, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 384))));
+                a13 = _mm512_sub_epi16(a13, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 416))));
+                a14 = _mm512_sub_epi16(a14, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 448))));
+                a15 = _mm512_sub_epi16(a15, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 480))));
+            }
+            for (int i = 0; i < thrAddCnt; ++i) {
+                const int8_t* w = thrBase + static_cast<size_t>(thrAdd[i]) * L1 + j;
+                a0  = _mm512_add_epi16(a0,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 0))));
+                a1  = _mm512_add_epi16(a1,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 32))));
+                a2  = _mm512_add_epi16(a2,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 64))));
+                a3  = _mm512_add_epi16(a3,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 96))));
+                a4  = _mm512_add_epi16(a4,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 128))));
+                a5  = _mm512_add_epi16(a5,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 160))));
+                a6  = _mm512_add_epi16(a6,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 192))));
+                a7  = _mm512_add_epi16(a7,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 224))));
+                a8  = _mm512_add_epi16(a8,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 256))));
+                a9  = _mm512_add_epi16(a9,  _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 288))));
+                a10 = _mm512_add_epi16(a10, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 320))));
+                a11 = _mm512_add_epi16(a11, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 352))));
+                a12 = _mm512_add_epi16(a12, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 384))));
+                a13 = _mm512_add_epi16(a13, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 416))));
+                a14 = _mm512_add_epi16(a14, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 448))));
+                a15 = _mm512_add_epi16(a15, _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + 480))));
+            }
+
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 0),   a0);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 32),  a1);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 64),  a2);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 96),  a3);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 128), a4);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 160), a5);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 192), a6);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 224), a7);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 256), a8);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 288), a9);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 320), a10);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 352), a11);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 384), a12);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 416), a13);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 448), a14);
+            _mm512_store_si512(reinterpret_cast<__m512i*>(dst + j + 480), a15);
+        }
+    }
+
+    __attribute__((noinline, target("avx2")))
+    void apply_hybrid_avx2(const int16_t* src, int16_t* dst,
+                           const int16_t* oldPsq, const int16_t* newPsq,
+                           const uint16_t* thrRem, int thrRemCnt,
+                           const uint16_t* thrAdd, int thrAddCnt) const {
+        const int8_t* thrBase = threat_pp_weights_base();
+        for (int j = 0; j < L1; j += 128) {
+            __m256i a0 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 0)),   _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 0))),   _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 0)));
+            __m256i a1 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 16)),  _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 16))),  _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 16)));
+            __m256i a2 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 32)),  _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 32))),  _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 32)));
+            __m256i a3 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 48)),  _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 48))),  _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 48)));
+            __m256i a4 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 64)),  _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 64))),  _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 64)));
+            __m256i a5 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 80)),  _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 80))),  _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 80)));
+            __m256i a6 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 96)),  _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 96))),  _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 96)));
+            __m256i a7 = _mm256_add_epi16(_mm256_sub_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(src + j + 112)), _mm256_load_si256(reinterpret_cast<const __m256i*>(oldPsq + j + 112))), _mm256_load_si256(reinterpret_cast<const __m256i*>(newPsq + j + 112)));
+
+            for (int i = 0; i < thrRemCnt; ++i) {
+                const int8_t* w = thrBase + static_cast<size_t>(thrRem[i]) * L1 + j;
+                a0 = _mm256_sub_epi16(a0, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 0))));
+                a1 = _mm256_sub_epi16(a1, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 16))));
+                a2 = _mm256_sub_epi16(a2, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 32))));
+                a3 = _mm256_sub_epi16(a3, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 48))));
+                a4 = _mm256_sub_epi16(a4, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 64))));
+                a5 = _mm256_sub_epi16(a5, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 80))));
+                a6 = _mm256_sub_epi16(a6, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 96))));
+                a7 = _mm256_sub_epi16(a7, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 112))));
+            }
+            for (int i = 0; i < thrAddCnt; ++i) {
+                const int8_t* w = thrBase + static_cast<size_t>(thrAdd[i]) * L1 + j;
+                a0 = _mm256_add_epi16(a0, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 0))));
+                a1 = _mm256_add_epi16(a1, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 16))));
+                a2 = _mm256_add_epi16(a2, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 32))));
+                a3 = _mm256_add_epi16(a3, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 48))));
+                a4 = _mm256_add_epi16(a4, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 64))));
+                a5 = _mm256_add_epi16(a5, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 80))));
+                a6 = _mm256_add_epi16(a6, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 96))));
+                a7 = _mm256_add_epi16(a7, _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 112))));
+            }
+
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 0), a0);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 16), a1);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 32), a2);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 48), a3);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 64), a4);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 80), a5);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 96), a6);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j + 112), a7);
+        }
+    }
+#endif
+
+    __attribute__((noinline))
+    void apply_hybrid_scalar(const int16_t* src, int16_t* dst,
+                             const int16_t* oldPsq, const int16_t* newPsq,
+                             const uint16_t* thrRem, int thrRemCnt,
+                             const uint16_t* thrAdd, int thrAddCnt) const {
+        for (int j = 0; j < L1; ++j) {
+            uint16_t v = static_cast<uint16_t>(src[j])
+                       - static_cast<uint16_t>(oldPsq[j])
+                       + static_cast<uint16_t>(newPsq[j]);
+            dst[j] = static_cast<int16_t>(v);
+        }
+        const int8_t* thrBase = threat_pp_weights_base();
+        for (int i = 0; i < thrRemCnt; ++i) sub_weight_row_scalar(dst, thrBase + static_cast<size_t>(thrRem[i]) * L1);
+        for (int i = 0; i < thrAddCnt; ++i) add_weight_row_scalar(dst, thrBase + static_cast<size_t>(thrAdd[i]) * L1);
+    }
+
+    template <int ThrCap>
+    inline void apply_hybrid_feature_lists(const int16_t* src, int16_t* dst,
+                                           const int16_t* oldPsq, const int16_t* newPsq,
+                                           const IndexList<ThrCap>& thrRem,
+                                           const IndexList<ThrCap>& thrAdd) const {
+#if BERSERKER_X86 && (defined(__GNUC__) || defined(__clang__))
+        switch (active_isa()) {
+            case SimdISA::AVX512_VNNI:
+                apply_hybrid_avx512(src, dst, oldPsq, newPsq, thrRem.items, thrRem.count, thrAdd.items, thrAdd.count);
+                return;
+            case SimdISA::AVX2:
+                apply_hybrid_avx2(src, dst, oldPsq, newPsq, thrRem.items, thrRem.count, thrAdd.items, thrAdd.count);
+                return;
+            default:
+                break;
+        }
+#endif
+        apply_hybrid_scalar(src, dst, oldPsq, newPsq, thrRem.items, thrRem.count, thrAdd.items, thrAdd.count);
+    }
+
     inline int raw_layer_stack_index(int total_pieces, int stm_has_queen, int opp_has_queen,
                                      int pawn_layout, bool many_officers) const {
         int band = std::clamp((total_pieces - 1) / 4, 0, 7);
@@ -931,7 +1101,7 @@ public:
     int evaluate_internal_avx512(const Accumulator& acc, int stm, int stack_idx) const {
         const int persp[2] = { stm, stm ^ 1 };
         alignas(64) uint8_t ft_out[L1];
-        alignas(64) uint16_t nnz_masks[16];
+        alignas(64) uint16_t nnz_masks[16]{};
 
         const __m512i zero = _mm512_setzero_si512();
         const __m512i ft_max = _mm512_set1_epi16(FT_MAX_VAL);
@@ -960,20 +1130,39 @@ public:
 
         __m512i a0 = _mm512_load_si512(reinterpret_cast<const __m512i*>(&st.fc0_biases[0]));
         __m512i a1 = _mm512_load_si512(reinterpret_cast<const __m512i*>(&st.fc0_biases[16]));
+        __m512i b0 = _mm512_setzero_si512();
+        __m512i b1 = _mm512_setzero_si512();
         const uint32_t* in32 = reinterpret_cast<const uint32_t*>(ft_out);
-        for (int m = 0; m < 16; ++m) {
-            uint32_t mask = nnz_masks[m];
-            int base_c = m * 16;
-            while (mask) {
-                int b = __builtin_ctz(mask);
-                mask &= mask - 1;
-                int c = base_c + b;
-                __m512i inv = _mm512_set1_epi32(static_cast<int32_t>(in32[c]));
-                const __m512i* wptr = reinterpret_cast<const __m512i*>(&st.fc0_weights_simd[c * FC0_OUT * 4]);
-                a0 = _mm512_dpbusd_epi32(a0, inv, wptr[0]);
-                a1 = _mm512_dpbusd_epi32(a1, inv, wptr[1]);
+        for (int m = 0; m < 4; ++m) {
+            uint64_t mask = 0;
+            std::memcpy(&mask, &nnz_masks[m * 4], sizeof(mask));
+            int base_c = m << 6;
+            while ((mask & (mask - 1ULL)) != 0ULL) {
+                int b_i = __builtin_ctzll(mask);
+                mask &= mask - 1ULL;
+                int b_j = __builtin_ctzll(mask);
+                mask &= mask - 1ULL;
+                int c0 = base_c + b_i;
+                int c1 = base_c + b_j;
+                __m512i inv0 = _mm512_set1_epi32(static_cast<int32_t>(in32[c0]));
+                __m512i inv1 = _mm512_set1_epi32(static_cast<int32_t>(in32[c1]));
+                const __m512i* wptr0 = reinterpret_cast<const __m512i*>(&st.fc0_weights_simd[c0 * FC0_OUT * 4]);
+                const __m512i* wptr1 = reinterpret_cast<const __m512i*>(&st.fc0_weights_simd[c1 * FC0_OUT * 4]);
+                a0 = _mm512_dpbusd_epi32(a0, inv0, wptr0[0]);
+                a1 = _mm512_dpbusd_epi32(a1, inv0, wptr0[1]);
+                b0 = _mm512_dpbusd_epi32(b0, inv1, wptr1[0]);
+                b1 = _mm512_dpbusd_epi32(b1, inv1, wptr1[1]);
+            }
+            if (mask) {
+                int c0 = base_c + __builtin_ctzll(mask);
+                __m512i inv0 = _mm512_set1_epi32(static_cast<int32_t>(in32[c0]));
+                const __m512i* wptr0 = reinterpret_cast<const __m512i*>(&st.fc0_weights_simd[c0 * FC0_OUT * 4]);
+                a0 = _mm512_dpbusd_epi32(a0, inv0, wptr0[0]);
+                a1 = _mm512_dpbusd_epi32(a1, inv0, wptr0[1]);
             }
         }
+        a0 = _mm512_add_epi32(a0, b0);
+        a1 = _mm512_add_epi32(a1, b1);
         _mm512_store_si512(reinterpret_cast<__m512i*>(&fc0_out[0]), a0);
         _mm512_store_si512(reinterpret_cast<__m512i*>(&fc0_out[16]), a1);
 
@@ -986,15 +1175,32 @@ public:
 
         __m512i r0 = _mm512_load_si512(reinterpret_cast<const __m512i*>(&st.fc1_biases[0]));
         __m512i r1 = _mm512_load_si512(reinterpret_cast<const __m512i*>(&st.fc1_biases[16]));
+        __m512i q0 = _mm512_setzero_si512();
+        __m512i q1 = _mm512_setzero_si512();
         uint32_t nz1 = static_cast<uint32_t>(_mm512_cmpneq_epi32_mask(c0_63, zero));
-        while (nz1) {
-            int c = __builtin_ctz(nz1);
-            nz1 &= nz1 - 1;
-            __m512i inv = _mm512_set1_epi32(static_cast<int32_t>(in1_32[c]));
-            const __m512i* wptr = reinterpret_cast<const __m512i*>(&st.fc1_weights_simd[c * FC1_OUT * 4]);
-            r0 = _mm512_dpbusd_epi32(r0, inv, wptr[0]);
-            r1 = _mm512_dpbusd_epi32(r1, inv, wptr[1]);
+        while ((nz1 & (nz1 - 1u)) != 0u) {
+            int c0 = __builtin_ctz(nz1);
+            nz1 &= nz1 - 1u;
+            int c1 = __builtin_ctz(nz1);
+            nz1 &= nz1 - 1u;
+            __m512i inv0 = _mm512_set1_epi32(static_cast<int32_t>(in1_32[c0]));
+            __m512i inv1 = _mm512_set1_epi32(static_cast<int32_t>(in1_32[c1]));
+            const __m512i* wptr0 = reinterpret_cast<const __m512i*>(&st.fc1_weights_simd[c0 * FC1_OUT * 4]);
+            const __m512i* wptr1 = reinterpret_cast<const __m512i*>(&st.fc1_weights_simd[c1 * FC1_OUT * 4]);
+            r0 = _mm512_dpbusd_epi32(r0, inv0, wptr0[0]);
+            r1 = _mm512_dpbusd_epi32(r1, inv0, wptr0[1]);
+            q0 = _mm512_dpbusd_epi32(q0, inv1, wptr1[0]);
+            q1 = _mm512_dpbusd_epi32(q1, inv1, wptr1[1]);
         }
+        if (nz1) {
+            int c0 = __builtin_ctz(nz1);
+            __m512i inv0 = _mm512_set1_epi32(static_cast<int32_t>(in1_32[c0]));
+            const __m512i* wptr0 = reinterpret_cast<const __m512i*>(&st.fc1_weights_simd[c0 * FC1_OUT * 4]);
+            r0 = _mm512_dpbusd_epi32(r0, inv0, wptr0[0]);
+            r1 = _mm512_dpbusd_epi32(r1, inv0, wptr0[1]);
+        }
+        r0 = _mm512_add_epi32(r0, q0);
+        r1 = _mm512_add_epi32(r1, q1);
 
         __m512i w1 = _mm512_maskz_permutexvar_epi64(0xFF, perm64, _mm512_packs_epi32(r0, r1));
         __m512i sq1 = _mm512_srli_epi16(_mm512_mulhi_epi16(w1, w1), 3);
@@ -1029,7 +1235,7 @@ public:
         const int persp[2] = { stm, stm ^ 1 };
 
         alignas(64) uint8_t ft_out[L1];
-        alignas(64) uint8_t nnz_masks[32];
+        alignas(64) uint8_t nnz_masks[32]{};
         const __m256i zero = _mm256_setzero_si256();
         const __m256i ft_max = _mm256_set1_epi16(FT_MAX_VAL);
         for (int p = 0; p < 2; ++p) {
@@ -1060,22 +1266,53 @@ public:
         __m256i a1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc0_biases[8]));
         __m256i a2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc0_biases[16]));
         __m256i a3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc0_biases[24]));
+        __m256i b0 = _mm256_setzero_si256();
+        __m256i b1 = _mm256_setzero_si256();
+        __m256i b2 = _mm256_setzero_si256();
+        __m256i b3 = _mm256_setzero_si256();
         const uint32_t* in32 = reinterpret_cast<const uint32_t*>(ft_out);
-        for (int m = 0; m < 32; ++m) {
-            uint32_t mask = nnz_masks[m];
-            int base_c = m << 3;
-            while (mask) {
-                int b = __builtin_ctz(mask);
-                mask &= mask - 1;
-                int c = base_c + b;
-                __m256i inv = _mm256_set1_epi32(static_cast<int32_t>(in32[c]));
-                const __m256i* wptr = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c * FC0_OUT * 4]);
-                a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[0]), ones16));
-                a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[1]), ones16));
-                a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[2]), ones16));
-                a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[3]), ones16));
+        for (int m = 0; m < 4; ++m) {
+            uint64_t mask = 0;
+            std::memcpy(&mask, &nnz_masks[m * 8], sizeof(mask));
+            int base_c = m << 6;
+            while ((mask & (mask - 1ULL)) != 0ULL) {
+                int bi = __builtin_ctzll(mask);
+                mask &= mask - 1ULL;
+                int bj = __builtin_ctzll(mask);
+                mask &= mask - 1ULL;
+                int c0 = base_c + bi;
+                int c1 = base_c + bj;
+                {
+                    __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in32[c0]));
+                    const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c0 * FC0_OUT * 4]);
+                    a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
+                    a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16));
+                    a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
+                    a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
+                }
+                {
+                    __m256i inv1 = _mm256_set1_epi32(static_cast<int32_t>(in32[c1]));
+                    const __m256i* wptr1 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c1 * FC0_OUT * 4]);
+                    b0 = _mm256_add_epi32(b0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[0]), ones16));
+                    b1 = _mm256_add_epi32(b1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[1]), ones16));
+                    b2 = _mm256_add_epi32(b2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[2]), ones16));
+                    b3 = _mm256_add_epi32(b3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[3]), ones16));
+                }
+            }
+            if (mask) {
+                int c0 = base_c + __builtin_ctzll(mask);
+                __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in32[c0]));
+                const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc0_weights_simd[c0 * FC0_OUT * 4]);
+                a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
+                a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16));
+                a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
+                a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
             }
         }
+        a0 = _mm256_add_epi32(a0, b0);
+        a1 = _mm256_add_epi32(a1, b1);
+        a2 = _mm256_add_epi32(a2, b2);
+        a3 = _mm256_add_epi32(a3, b3);
         _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[0]), a0);
         _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[8]), a1);
         _mm256_store_si256(reinterpret_cast<__m256i*>(&fc0_out[16]), a2);
@@ -1105,17 +1342,46 @@ public:
         __m256i r1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc1_biases[8]));
         __m256i r2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc1_biases[16]));
         __m256i r3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(&st.fc1_biases[24]));
+        __m256i q0 = _mm256_setzero_si256();
+        __m256i q1 = _mm256_setzero_si256();
+        __m256i q2 = _mm256_setzero_si256();
+        __m256i q3 = _mm256_setzero_si256();
         const uint32_t* in1_32 = reinterpret_cast<const uint32_t*>(concat);
-        while (nz1) {
-            int c = __builtin_ctz(nz1);
-            nz1 &= nz1 - 1;
-            __m256i inv = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c]));
-            const __m256i* wptr = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c * FC1_OUT * 4]);
-            r0 = _mm256_add_epi32(r0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[0]), ones16));
-            r1 = _mm256_add_epi32(r1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[1]), ones16));
-            r2 = _mm256_add_epi32(r2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[2]), ones16));
-            r3 = _mm256_add_epi32(r3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv, wptr[3]), ones16));
+        while ((nz1 & (nz1 - 1u)) != 0u) {
+            int c0 = __builtin_ctz(nz1);
+            nz1 &= nz1 - 1u;
+            int c1 = __builtin_ctz(nz1);
+            nz1 &= nz1 - 1u;
+            {
+                __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c0]));
+                const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c0 * FC1_OUT * 4]);
+                r0 = _mm256_add_epi32(r0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
+                r1 = _mm256_add_epi32(r1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16));
+                r2 = _mm256_add_epi32(r2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
+                r3 = _mm256_add_epi32(r3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
+            }
+            {
+                __m256i inv1 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c1]));
+                const __m256i* wptr1 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c1 * FC1_OUT * 4]);
+                q0 = _mm256_add_epi32(q0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[0]), ones16));
+                q1 = _mm256_add_epi32(q1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[1]), ones16));
+                q2 = _mm256_add_epi32(q2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[2]), ones16));
+                q3 = _mm256_add_epi32(q3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv1, wptr1[3]), ones16));
+            }
         }
+        if (nz1) {
+            int c0 = __builtin_ctz(nz1);
+            __m256i inv0 = _mm256_set1_epi32(static_cast<int32_t>(in1_32[c0]));
+            const __m256i* wptr0 = reinterpret_cast<const __m256i*>(&st.fc1_weights_simd[c0 * FC1_OUT * 4]);
+            r0 = _mm256_add_epi32(r0, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[0]), ones16));
+            r1 = _mm256_add_epi32(r1, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[1]), ones16));
+            r2 = _mm256_add_epi32(r2, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[2]), ones16));
+            r3 = _mm256_add_epi32(r3, _mm256_madd_epi16(_mm256_maddubs_epi16(inv0, wptr0[3]), ones16));
+        }
+        r0 = _mm256_add_epi32(r0, q0);
+        r1 = _mm256_add_epi32(r1, q1);
+        r2 = _mm256_add_epi32(r2, q2);
+        r3 = _mm256_add_epi32(r3, q3);
 
         {
             __m256i w0 = _mm256_packs_epi32(r0, r1);
